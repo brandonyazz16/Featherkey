@@ -40,4 +40,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" out/Featherkey-*.zip --title "Featherkey ${GITHUB_REF_NAME#v}" --notes "Unzip it and run Featherkey.exe."
+        # a release made by hand is left alone
+        run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 && exit 0
+          gh release create "$GITHUB_REF_NAME" out/Featherkey-*.zip --title "Featherkey ${GITHUB_REF_NAME#v}" --notes "Unzip it and run Featherkey.exe."
