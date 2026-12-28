@@ -17,17 +17,17 @@ fn frame_time() {
         r.update(t);
         t += 0.001
     }
-    let look = &s.set.look;
+    let look = &s.settings.look;
     let f = field::Frame {
         run: &r,
         look,
         skin: None,
         even: true,
-        fit: true,
+        line_up: true,
         speed: 24.,
         mine: 0,
         hitboxes: false,
-        art: 0,
+        note_shape: 0,
         keys: None,
         mini: false,
         edit: false,
@@ -54,7 +54,7 @@ fn frame_time() {
         let s = Store::open();
         let at = std::time::Instant::now();
         for _ in 0..2000 {
-            std::hint::black_box(s.set.clone());
+            std::hint::black_box(s.settings.clone());
         }
         println!(
             "copying the settings: {:.1} microseconds",

@@ -1,4 +1,5 @@
-//! A small game that plays itself in a skin you point at. The last few skins stay loaded, so going back and forth is instant.
+//! A small game that plays itself in a skin you point at. The last few skins stay loaded, so going back and forth is
+//! instant.
 use super::*;
 use crate::chart::{Chart, Note, Song, Tempo};
 use crate::skin::Ready;
@@ -26,7 +27,7 @@ pub(super) fn demo(k: usize) -> Run {
     let mut notes = vec![];
     let mut add = |b: f64, lane: usize, long: f64| {
         notes.push(Note {
-            t: t(b),
+            time: t(b),
             lane: lane % k,
             end: if long > 0. { t(b + long) } else { 0. },
         })
@@ -41,13 +42,13 @@ pub(super) fn demo(k: usize) -> Run {
     add(6. + k as f64, 1, 0.);
     add(9. + k as f64, 0, 0.);
     add(9. + k as f64, k - 2, 0.);
-    notes.sort_by(|a, b| a.t.total_cmp(&b.t));
+    notes.sort_by(|a, b| a.time.total_cmp(&b.time));
     let c = Chart {
         keys: k,
         name: String::new(),
         notes,
         tempo: None,
-        mine: false,
+        editable: false,
     };
     let s = Song {
         tempo: vec![Tempo {
@@ -101,7 +102,7 @@ impl Core {
         }
         let since = self.peek.seen.as_ref().unwrap().1;
         let st = self.st();
-        let k = st.songs[self.song].charts[st.set.pick].keys;
+        let k = st.songs[self.song].charts[st.settings.pick].keys;
         let skin = st.skins.iter().find(|s| s.id == id).cloned();
         if skin.is_none() && !id.is_empty() {
             return;
@@ -113,7 +114,7 @@ impl Core {
             "plain".into()
         };
         let mut look = st
-            .set
+            .settings
             .look_of(&key, skin.as_ref().map_or(Look::default(), |s| s.look(k)));
         let mine = !self.skin_wait && self.skin_for.as_ref().map_or(false, |x| x.0 == id && x.1 == k);
         let at = self
@@ -213,12 +214,12 @@ impl Core {
                 run: &self.peek.run.as_ref().unwrap().1,
                 look: &look,
                 skin: ready,
-                even: set.even,
-                fit: set.fit,
+                even: set.even_holds,
+                line_up: set.line_up,
                 speed: set.speed,
                 mine: set.mine,
                 hitboxes: false,
-                art: self.art,
+                note_shape: self.art,
                 keys: None,
                 mini: false,
                 edit: true,

@@ -1,4 +1,5 @@
-//! The Windows key does nothing while it is blocked, works again after that, and other keys are never touched. Only runs on Windows.
+//! The Windows key does nothing while it is blocked, works again after that, and other keys are never touched. Only
+//! runs on Windows.
 #![cfg(windows)]
 use featherkey::input::{block_win, blocked};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;

@@ -1,4 +1,5 @@
-//! Skins from osu!, Quaver and Etterna. All three end up as the same named parts, so drawing doesn't care where a skin came from.
+//! Skins from osu!, Quaver and Etterna. All three end up as the same named parts, so drawing doesn't care where a
+//! skin came from.
 use crate::store::{Group, Look};
 use regex_lite::Regex;
 use serde_json::Value;
@@ -15,14 +16,15 @@ pub enum Kind {
     Sm,
 }
 
-/// A picture, or a piece of a sheet of pictures: which piece, rows, columns, turn, and its size in the skin's own units.
+/// A picture, or a piece of a sheet of pictures: which piece, rows, columns, turn, and its size in the skin's own
+/// units.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Spec {
     pub file: String,
-    pub n: u32,
+    pub piece: u32,
     pub rows: u32,
     pub cols: u32,
-    pub deg: f64,
+    pub turn: f64,
     pub w: f64,
     pub h: f64,
 }
@@ -31,10 +33,10 @@ impl Spec {
     fn whole(f: &str) -> Spec {
         Spec {
             file: f.into(),
-            n: 0,
+            piece: 0,
             rows: 0,
             cols: 0,
-            deg: 0.,
+            turn: 0.,
             w: 0.,
             h: 0.,
         }
@@ -45,10 +47,10 @@ impl Spec {
         let n = |i: usize| p.get(i).and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.);
         Spec {
             file: p[0].into(),
-            n: n(1) as u32,
+            piece: n(1) as u32,
             rows: n(2) as u32,
             cols: n(3) as u32,
-            deg: n(4),
+            turn: n(4),
             w: n(5),
             h: n(6),
         }
@@ -66,7 +68,7 @@ impl Spec {
     pub fn key(&self) -> String {
         format!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            self.file, self.n, self.rows, self.cols, self.deg, self.w, self.h
+            self.file, self.piece, self.rows, self.cols, self.turn, self.w, self.h
         )
     }
 }
@@ -241,7 +243,7 @@ struct Lib {
 /// Pictures from one sheet, and how many rows it had when it is a single column.
 #[derive(Clone)]
 struct Sheet {
-    l: Vec<Spec>,
+    pictures: Vec<Spec>,
     rows: u32,
 }
 
@@ -251,7 +253,7 @@ pub struct Skin {
     pub kind: Kind,
     pub dir: PathBuf,
     ini: OsuIni,
-    q: Ini,
+    quaver_ini: Ini,
     texts: Vec<(String, String)>,
     dims: HashMap<String, (f64, f64)>,
     files: Vec<(String, String)>,
@@ -327,7 +329,7 @@ impl Skin {
             } else {
                 OsuIni::default()
             },
-            q: if kind == Kind::Quaver { read_q(&ini) } else { Ini::new() },
+            quaver_ini: if kind == Kind::Quaver { read_q(&ini) } else { Ini::new() },
             texts: m["texts"].as_object().map_or(vec![], |o| {
                 o.iter()
                     .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").into()))
@@ -487,7 +489,7 @@ impl Skin {
 
     // ---- Quaver
     fn q_mode(&self, k: usize) -> &'static str {
-        let (a, b) = (self.q.contains_key("4k"), self.q.contains_key("7k"));
+        let (a, b) = (self.quaver_ini.contains_key("4k"), self.quaver_ini.contains_key("7k"));
         if a && (k <= 6 || !b) {
             "4k"
         } else if b {
@@ -498,7 +500,7 @@ impl Skin {
     }
 
     fn q_get(&self, k: usize, key: &str) -> Option<&String> {
-        self.q.get(self.q_mode(k))?.get(&key.to_lowercase())
+        self.quaver_ini.get(self.q_mode(k))?.get(&key.to_lowercase())
     }
 
     fn q_num(&self, k: usize, key: &str, d: f64) -> f64 {
@@ -525,10 +527,10 @@ impl Skin {
                     (0..r * c)
                         .map(|i| Spec {
                             file: f.clone(),
-                            n: i,
+                            piece: i,
                             rows: r,
                             cols: c,
-                            deg: 0.,
+                            turn: 0.,
                             w: w / c as f64,
                             h: h / r as f64,
                         })
@@ -686,13 +688,13 @@ impl Skin {
             .map_or((w * z, h * z), |g| (n(&g[1]), n(&g[2])));
         let (c, r) = (c as u32, r as u32);
         Sheet {
-            l: (0..r * c)
+            pictures: (0..r * c)
                 .map(|i| Spec {
                     file: f.into(),
-                    n: i,
+                    piece: i,
                     rows: r,
                     cols: c,
-                    deg,
+                    turn: deg,
                     w: lw / c as f64,
                     h: lh / r as f64,
                 })
@@ -899,16 +901,19 @@ impl Skin {
         };
         let part = |dir: &'static str, el: &str, inline: &str| -> Slot<Spec> {
             self.sm_part(dir, el, inline, &dirs(dir), &button, &turn)
-                .map_or(
-                    Slot::Missing,
-                    |s| if s.l.is_empty() { Slot::Empty } else { Slot::Has(s.l) },
-                )
+                .map_or(Slot::Missing, |s| {
+                    if s.pictures.is_empty() {
+                        Slot::Empty
+                    } else {
+                        Slot::Has(s.pictures)
+                    }
+                })
         };
         for (c, &dir) in pads(k).iter().enumerate() {
             for (p, el, inline) in [("note", "Tap Note", "notes"), ("head", "Hold Head Active", "holdhead")] {
                 match self.sm_part(dir, el, inline, &dirs(dir), &button, &turn) {
                     Some(s) if s.rows >= 4 => {
-                        for (i, x) in s.l.into_iter().enumerate() {
+                        for (i, x) in s.pictures.into_iter().enumerate() {
                             o.insert(
                                 if i > 0 {
                                     format!("{p}{c}:{i}")
@@ -919,11 +924,11 @@ impl Skin {
                             );
                         }
                     }
-                    Some(s) if s.l.is_empty() => {
+                    Some(s) if s.pictures.is_empty() => {
                         o.insert(format!("{p}{c}"), Slot::Empty);
                     }
                     Some(s) => {
-                        o.insert(format!("{p}{c}"), Slot::Has(vec![s.l[0].clone()]));
+                        o.insert(format!("{p}{c}"), Slot::Has(vec![s.pictures[0].clone()]));
                     }
                     None => {
                         o.insert(format!("{p}{c}"), Slot::Missing);
@@ -991,8 +996,8 @@ impl Skin {
                     break;
                 }
             }
-            o.insert(format!("keyd{c}"), down.or(up.clone()).map(|s| s.l).into());
-            o.insert(format!("key{c}"), up.map(|s| s.l).into());
+            o.insert(format!("keyd{c}"), down.or(up.clone()).map(|s| s.pictures).into());
+            o.insert(format!("key{c}"), up.map(|s| s.pictures).into());
         }
         let own = self
             .files
@@ -1001,7 +1006,7 @@ impl Skin {
         for (c, &dir) in pads(k).iter().enumerate() {
             let mut m = part(dir, "Tap Mine", "");
             if m.none() {
-                m = own.map(|f| self.sm_spec(&f.0, 0.).l).into()
+                m = own.map(|f| self.sm_spec(&f.0, 0.).pictures).into()
             }
             o.insert(format!("mine{c}"), m);
         }
@@ -1012,7 +1017,7 @@ impl Skin {
                 d.into(),
                 self.sm_get(&format!("side/_side {d}"), d, 0., 0)
                     .or_else(|| self.sm_get(&format!("stage/{d}"), d, 0., 0))
-                    .map(|s| s.l)
+                    .map(|s| s.pictures)
                     .into(),
             );
         }
@@ -1042,7 +1047,10 @@ impl Skin {
         let l = self.lib();
         let e = el.to_lowercase();
         if l.blank.get(&e).map_or(false, |x| x.on()) {
-            return Some(Sheet { l: vec![], rows: 1 });
+            return Some(Sheet {
+                pictures: vec![],
+                rows: 1,
+            });
         }
         let deg = turn(&e, dir);
         let name = if e.contains("head") { l.head.clone() } else { None }
@@ -1076,7 +1084,8 @@ impl Skin {
         get(format!("fallback {name}")) // the usual private names, for skins that lean on a base skin we don't have
     }
 
-    /// Every picture and sound in the skin, sorted by the job it could do. skin.ini decides first, then names, folders and shapes.
+    /// Every picture and sound in the skin, sorted by the job it could do. skin.ini decides first, then names,
+    /// folders and shapes.
     pub fn sorted(&self, k: usize, slots: &Slots) -> Vec<(Spec, &'static str)> {
         let mut o: Vec<(Spec, &'static str)> = vec![];
         let mut have: HashSet<String> = HashSet::new();
@@ -1200,15 +1209,15 @@ impl Skin {
                         let (w, h) = self.dim(p);
                         Spec {
                             file: p.clone(),
-                            n: 0,
+                            piece: 0,
                             rows: 1,
                             cols: 1,
-                            deg: 0.,
+                            turn: 0.,
                             w: 64.,
                             h: 64. * h / w,
                         }
                     } else {
-                        self.sm_spec(p, 0.).l.swap_remove(0)
+                        self.sm_spec(p, 0.).pictures.swap_remove(0)
                     }
                 } else {
                     Spec::whole(p)
@@ -1263,10 +1272,10 @@ impl Skin {
         Ok(if self.kind == Kind::Sm {
             Spec {
                 file: name,
-                n: 0,
+                piece: 0,
                 rows: 1,
                 cols: 1,
-                deg: 0.,
+                turn: 0.,
                 w: 64.,
                 h: 64. * h / w,
             }
@@ -1296,11 +1305,11 @@ impl Skin {
                 let (w, sp) = widths(&m);
                 u.lane = (w + sp) as f32;
                 u.line = ((1. - n("hitposition", 402.) / 480.) * 100.).clamp(0., 60.) as f32;
-                u.up = m.get("upsidedown").map_or(false, |x| x == "1");
+                u.upscroll = m.get("upsidedown").map_or(false, |x| x == "1");
                 let rgb: Vec<f64> = m.get("colour1").map_or(vec![], |c| {
                     c.split(',').map(|x| x.trim().parse().unwrap_or(0.)).collect()
                 });
-                u.bg = [0, 1, 2].map(|i| rgb.get(i).copied().unwrap_or(0.).clamp(0., 255.) as u8);
+                u.lane_color = [0, 1, 2].map(|i| rgb.get(i).copied().unwrap_or(0.).clamp(0., 255.) as u8);
                 u.judge.y = (n("scoreposition", 325.) / 480.) as f32;
                 u.combo.y = (n("comboposition", 111.) / 480.) as f32;
                 if u.combo.y > 1. || u.combo.y < 0. {
@@ -1328,13 +1337,13 @@ impl Skin {
                 u.combo.on = cs > 0.;
                 let cd = self.dim("numbers/combo-0.png").1;
                 if cs != 0. {
-                    u.combo.s = (cd * cs / 100. * 0.65).round().max(16.) as f32
+                    u.combo.size = (cd * cs / 100. * 0.65).round().max(16.) as f32
                 }
                 let a = q("AccuracyDisplayScale", 45.);
                 u.score.on = a > 0.;
                 u.score.x = (1. + q("AccuracyDisplayPosX", -10.) / 1920. - 0.03).clamp(0.05, 0.95) as f32;
                 u.score.y = y((q("AccuracyDisplayPosY", 5.) + 15.) / v);
-                u.score.s = (self.dim("numbers/score-0.png").1 * a / 100. * 0.65).round().max(14.) as f32;
+                u.score.size = (self.dim("numbers/score-0.png").1 * a / 100. * 0.65).round().max(14.) as f32;
                 u.error.y = (u.judge.y + 0.07).min(0.9);
             }
         }
@@ -1353,24 +1362,24 @@ impl Skin {
         };
         let base = Setup {
             kind: self.kind,
-            w: 64.,
-            sp: 0.,
-            high: 64.,
-            hp: 480.,
-            lp: 480.,
-            under: true,
+            column: 64.,
+            spacing: 0.,
+            note_scale_width: 64.,
+            hit_line: 480.,
+            light_line: 480.,
+            keys_under_notes: true,
             body: 1,
             flip: false,
-            fw: 0.,
-            bga: 1.,
+            flash_width: 0.,
+            back_alpha: 1.,
             cap: 0.,
-            hpo: 0.,
-            lo: 0.,
-            ls: 1.,
-            hls: [0.; 2],
-            jh: 0.,
+            hit_offset: 0.,
+            light_offset: 0.,
+            light_scale: 1.,
+            flash_scale: [0.; 2],
+            judge_height: 0.,
             tint: white,
-            over: [0.; 2],
+            number_overlap: [0.; 2],
         };
         match self.kind {
             Kind::Sm => {
@@ -1390,19 +1399,19 @@ impl Skin {
                 let q = |x: &str, d: f64| self.q_num(k, x, d) as f32;
                 let f = 480. / 1080.;
                 let (c, wn) = (q("ColumnSize", 95.), q("WidthForNoteHeightScale", 0.));
-                let m = self.q.get(self.q_mode(k));
+                let m = self.quaver_ini.get(self.q_mode(k));
                 let n = if self.q_mode(k) == "4k" { 4 } else { 7 };
                 Setup {
-                    w: c * f,
-                    sp: q("NotePadding", 0.) * f,
-                    high: if wn > 0. { wn } else { c } * f,
-                    under: !self.q_on(k, "ReceptorsOverHitObjects", false),
+                    column: c * f,
+                    spacing: q("NotePadding", 0.) * f,
+                    note_scale_width: if wn > 0. { wn } else { c } * f,
+                    keys_under_notes: !self.q_on(k, "ReceptorsOverHitObjects", false),
                     body: 0,
-                    hpo: q("HitPosOffsetY", 0.) * f,
-                    lo: q("ColumnLightingOffsetY", 0.) * f,
-                    ls: q("ColumnLightingScale", 1.),
-                    hls: [q("HitLightingScale", 0.) / 100., q("HoldLightingScale", 0.) / 100.],
-                    jh: q("JudgementHitBurstScale", 150.) / 1080.,
+                    hit_offset: q("HitPosOffsetY", 0.) * f,
+                    light_offset: q("ColumnLightingOffsetY", 0.) * f,
+                    light_scale: q("ColumnLightingScale", 1.),
+                    flash_scale: [q("HitLightingScale", 0.) / 100., q("HoldLightingScale", 0.) / 100.],
+                    judge_height: q("JudgementHitBurstScale", 150.) / 1080.,
                     tint: (0..k)
                         .map(|i| tint(m.and_then(|m| m.get(&format!("columncolor{}", borrow(k, n, i) + 1)))))
                         .collect(),
@@ -1419,16 +1428,16 @@ impl Skin {
                 });
                 let font = |q: &str| self.ini.fonts.get(q).and_then(|x| num(x)).unwrap_or(0.) as f32;
                 Setup {
-                    w: w as f32,
-                    sp: sp as f32,
-                    high: n("widthfornoteheightscale").filter(|x| *x != 0.).unwrap_or(w) as f32,
-                    hp: n("hitposition").unwrap_or(402.) as f32,
-                    lp: n("lightposition").filter(|x| *x != 0.).unwrap_or(413.) as f32,
-                    under: m.get("keysundernotes").map_or(false, |x| x == "1"),
+                    column: w as f32,
+                    spacing: sp as f32,
+                    note_scale_width: n("widthfornoteheightscale").filter(|x| *x != 0.).unwrap_or(w) as f32,
+                    hit_line: n("hitposition").unwrap_or(402.) as f32,
+                    light_line: n("lightposition").filter(|x| *x != 0.).unwrap_or(413.) as f32,
+                    keys_under_notes: m.get("keysundernotes").map_or(false, |x| x == "1"),
                     body: if new { n("notebodystyle").unwrap_or(1.) as u8 } else { 0 },
                     flip: new && m.get("noteflipwhenupsidedownt").map_or(true, |x| x != "0"),
-                    fw: numbers(m.get("lightingnwidth")).first().copied().unwrap_or(0.) as f32,
-                    bga: m
+                    flash_width: numbers(m.get("lightingnwidth")).first().copied().unwrap_or(0.) as f32,
+                    back_alpha: m
                         .get("colour1")
                         .and_then(|c| c.split(',').nth(3))
                         .and_then(num)
@@ -1436,7 +1445,7 @@ impl Skin {
                     tint: (0..k)
                         .map(|c| tint(m.get(&format!("colourlight{}", c + 1)).filter(|x| !x.is_empty())))
                         .collect(),
-                    over: [font("combooverlap"), font("scoreoverlap")],
+                    number_overlap: [font("combooverlap"), font("scoreoverlap")],
                     ..base
                 }
             }
@@ -1468,7 +1477,7 @@ fn zoomed(mut s: Sheet, text: &str) -> Sheet {
             m[1].trim_end_matches('.').parse().unwrap_or(64.),
             m[2].trim_end_matches('.').parse().unwrap_or(64.),
         );
-        for x in &mut s.l {
+        for x in &mut s.pictures {
             x.w = w;
             x.h = h
         }
@@ -1479,7 +1488,7 @@ fn zoomed(mut s: Sheet, text: &str) -> Sheet {
         .and_then(|m| m[1].parse::<f64>().ok())
     {
         if z != 0. {
-            for x in &mut s.l {
+            for x in &mut s.pictures {
                 x.w *= z;
                 x.h *= z
             }
@@ -1517,43 +1526,45 @@ pub fn quaver_name(ini: &str) -> Option<String> {
 #[derive(Clone, Debug)]
 pub struct Setup {
     pub kind: Kind,
-    pub w: f32,
-    pub sp: f32,
-    pub high: f32,
-    pub hp: f32,
-    pub lp: f32,
-    pub under: bool,
+    pub column: f32,
+    pub spacing: f32,
+    pub note_scale_width: f32,
+    pub hit_line: f32,
+    pub light_line: f32,
+    pub keys_under_notes: bool,
     pub body: u8,
     pub flip: bool,
-    pub fw: f32,
-    pub bga: f32,
+    pub flash_width: f32,
+    pub back_alpha: f32,
     pub cap: f32,
-    pub hpo: f32,
-    pub lo: f32,
-    pub ls: f32,
-    pub hls: [f32; 2],
-    pub jh: f32,
+    pub hit_offset: f32,
+    pub light_offset: f32,
+    pub light_scale: f32,
+    pub flash_scale: [f32; 2],
+    pub judge_height: f32,
     pub tint: Vec<[f32; 3]>,
-    pub over: [f32; 2],
+    pub number_overlap: [f32; 2],
 }
 
 // ---------- pictures
-/// One picture ready to draw. `bounds` is the part that has anything in it, `rows` the rows you can actually see, both from 0 to 1.
+/// One picture ready to draw. `bounds` is the part that has anything in it, `rows` the rows you can actually see,
+/// both from 0 to 1.
 #[derive(Clone, Debug)]
 pub struct Pic {
-    pub tex: u32,
-    pub w: f32,
-    pub h: f32,
+    pub texture: u32,
+    pub width: f32,
+    pub height: f32,
     pub blank: bool,
     pub bounds: [f32; 4],
     pub rows: [f32; 2],
     pub clear: bool,
 }
 
-/// A picture still in memory, with smaller copies of itself for when it is drawn small. Colors are already multiplied by how solid they are.
+/// A picture still in memory, with smaller copies of itself for when it is drawn small. Colors are already
+/// multiplied by how solid they are.
 pub struct Image {
-    pub w: u32,
-    pub h: u32,
+    pub width: u32,
+    pub height: u32,
     pub levels: Vec<Vec<u8>>,
 }
 
@@ -1568,8 +1579,8 @@ impl Image {
             b = y
         }
         Image {
-            w: w as u32,
-            h: h as u32,
+            width: w as u32,
+            height: h as u32,
             levels,
         }
     }
@@ -1578,7 +1589,7 @@ impl Image {
 /// Which of our four mine shapes a skin's notes look like: 1 circle, 2 arrow, 3 diamond, 4 bar.
 fn shape_of(p: &Pic, i: &Image) -> u8 {
     let b = p.bounds;
-    let (w, h) = ((b[2] - b[0]) * p.w, (b[3] - b[1]) * p.h);
+    let (w, h) = ((b[2] - b[0]) * p.width, (b[3] - b[1]) * p.height);
     if h <= 0. {
         return 1;
     }
@@ -1587,7 +1598,7 @@ fn shape_of(p: &Pic, i: &Image) -> u8 {
     }
     let n = 48;
     let (mut round, mut dia, mut full) = (0, 0, 0);
-    let (iw, ih) = (i.w as f32, i.h as f32);
+    let (iw, ih) = (i.width as f32, i.height as f32);
     for y in 0..n {
         for x in 0..n {
             let (a, e) = ((x as f32 + 0.5) / n as f32, (y as f32 + 0.5) / n as f32);
@@ -1595,7 +1606,9 @@ fn shape_of(p: &Pic, i: &Image) -> u8 {
                 ((b[0] + (b[2] - b[0]) * a) * iw) as usize,
                 ((b[1] + (b[3] - b[1]) * e) * ih) as usize,
             );
-            let v = i.levels[0][(py.min(i.h as usize - 1) * i.w as usize + px.min(i.w as usize - 1)) * 4 + 3] > 60;
+            let v = i.levels[0]
+                [(py.min(i.height as usize - 1) * i.width as usize + px.min(i.width as usize - 1)) * 4 + 3]
+                > 60;
             let (a, e) = (a * 2. - 1., e * 2. - 1.);
             round += (v == (a * a + e * e <= 1.)) as i32;
             dia += (v == (a.abs() + e.abs() <= 1.)) as i32;
@@ -1620,23 +1633,23 @@ fn shape_of(p: &Pic, i: &Image) -> u8 {
 pub type Part = Slot<Pic>;
 /// Everything needed to draw one key count.
 pub struct Ready {
-    pub set: Setup,
-    pub k: usize,
+    pub setup: Setup,
+    pub key_count: usize,
     pub snaps: bool,
     pub note: Vec<Vec<Part>>,
     pub head: Vec<Vec<Part>>,
     pub body: Vec<Part>,
     pub tail: Vec<Part>,
-    pub key: Vec<Part>,
-    pub keyd: Vec<Part>,
+    pub receptors: Vec<Part>,
+    pub receptors_down: Vec<Part>,
     pub mine: Vec<Part>,
     pub left: Part,
     pub right: Part,
     pub hint: Part,
     pub light: Part,
     pub bottom: Part,
-    pub flashn: Part,
-    pub flashl: Part,
+    pub flash_note: Part,
+    pub flash_hold: Part,
     pub hit: Vec<Part>,
     pub combo: Vec<Part>,
     pub score: Vec<Part>,
@@ -1657,8 +1670,8 @@ impl Ready {
             &mut self.hint,
             &mut self.light,
             &mut self.bottom,
-            &mut self.flashn,
-            &mut self.flashl,
+            &mut self.flash_note,
+            &mut self.flash_hold,
         ];
         for p in one
             .into_iter()
@@ -1668,8 +1681,8 @@ impl Ready {
                 [
                     &mut self.body,
                     &mut self.tail,
-                    &mut self.key,
-                    &mut self.keyd,
+                    &mut self.receptors,
+                    &mut self.receptors_down,
                     &mut self.mine,
                     &mut self.hit,
                     &mut self.combo,
@@ -1681,7 +1694,7 @@ impl Ready {
         {
             if let Slot::Has(l) = p {
                 for i in l {
-                    i.tex += first
+                    i.texture += first
                 }
             }
         }
@@ -1716,17 +1729,17 @@ pub fn cut_out(skin: &Skin, s: &Spec) -> Option<(image::RgbaImage, f32, f32)> {
     if s.rows > 0 {
         let (cw, ch) = (w as f64 / s.cols as f64, h as f64 / s.rows as f64);
         let (x, y) = (
-            ((s.n % s.cols) as f64 * cw).round() as u32,
-            ((s.n / s.cols) as f64 * ch).round() as u32,
+            ((s.piece % s.cols) as f64 * cw).round() as u32,
+            ((s.piece / s.cols) as f64 * ch).round() as u32,
         );
         let (cw, ch) = (
             (cw.round() as u32).max(1).min(w - x.min(w - 1)),
             (ch.round() as u32).max(1).min(h - y.min(h - 1)),
         );
         img = image::imageops::crop_imm(&img, x.min(w - 1), y.min(h - 1), cw, ch).to_image();
-        let q = (s.deg / 90.).round().rem_euclid(4.) as u32;
+        let q = (s.turn / 90.).round().rem_euclid(4.) as u32;
         size = (s.w as f32, s.h as f32);
-        if s.deg.rem_euclid(90.) == 0. {
+        if s.turn.rem_euclid(90.) == 0. {
             img = match q {
                 1 => image::imageops::rotate90(&img),
                 2 => image::imageops::rotate180(&img),
@@ -1737,7 +1750,7 @@ pub fn cut_out(skin: &Skin, s: &Spec) -> Option<(image::RgbaImage, f32, f32)> {
                 std::mem::swap(&mut size.0, &mut size.1)
             }
         } else {
-            img = turn(&img, s.deg)
+            img = turn(&img, s.turn)
         }
     } else {
         let hd = if s.file.contains("@2x.") { 2. } else { 1. };
@@ -1752,9 +1765,9 @@ pub fn cut_out(skin: &Skin, s: &Spec) -> Option<(image::RgbaImage, f32, f32)> {
 fn picture(skin: &Skin, s: &Spec) -> Option<(Pic, Option<Image>)> {
     let (mut img, pw, ph) = cut_out(skin, s)?;
     let mut pic = Pic {
-        tex: 0,
-        w: pw,
-        h: ph,
+        texture: 0,
+        width: pw,
+        height: ph,
         blank: true,
         bounds: [0.; 4],
         rows: [0.; 2],
@@ -1828,8 +1841,8 @@ fn picture(skin: &Skin, s: &Spec) -> Option<(Pic, Option<Image>)> {
     Some((
         pic,
         Some(Image {
-            w: w as u32,
-            h: h as u32,
+            width: w as u32,
+            height: h as u32,
             levels,
         }),
     ))
@@ -1874,11 +1887,11 @@ pub fn thumb(skin: &Skin, s: &Spec) -> Option<(Image, [f32; 6])> {
         return None;
     }
     let b = p.bounds;
-    let (w, h) = (i.w as f32 * (b[2] - b[0]), i.h as f32 * (b[3] - b[1]));
-    while i.levels.len() > 1 && i.w > 200 {
+    let (w, h) = (i.width as f32 * (b[2] - b[0]), i.height as f32 * (b[3] - b[1]));
+    while i.levels.len() > 1 && i.width > 200 {
         i.levels.remove(0);
-        i.w = (i.w / 2).max(1);
-        i.h = (i.h / 2).max(1)
+        i.width = (i.width / 2).max(1);
+        i.height = (i.height / 2).max(1)
     }
     Some((i, [w, h, b[0], b[1], b[2], b[3]]))
 }
@@ -1940,7 +1953,7 @@ pub fn prepare(skin: &Skin, k: usize, look: &Look) -> Ready {
         .map(|g| {
             g.into_inner().map(|(mut p, i)| {
                 if let Some(i) = i {
-                    p.tex = images.len() as u32;
+                    p.texture = images.len() as u32;
                     images.push(i)
                 }
                 p
@@ -1993,8 +2006,8 @@ pub fn prepare(skin: &Skin, k: usize, look: &Look) -> Ready {
     let note_h = note
         .iter()
         .find_map(|x| x[0].has())
-        .filter(|l| l[0].w > 0.)
-        .map_or(set.w, |l| l[0].h * set.high / l[0].w);
+        .filter(|l| l[0].width > 0.)
+        .map_or(set.column, |l| l[0].height * set.note_scale_width / l[0].width);
     let digits = |s: &str, more: &[&str]| {
         (0..10)
             .map(|i| i.to_string())
@@ -2007,24 +2020,24 @@ pub fn prepare(skin: &Skin, k: usize, look: &Look) -> Ready {
         .iter()
         .find_map(|x| x[0].has())
         .filter(|l| !l[0].blank)
-        .map_or(1, |l| shape_of(&l[0], &images[l[0].tex as usize]));
+        .map_or(1, |l| shape_of(&l[0], &images[l[0].texture as usize]));
     Ready {
-        k,
+        key_count: k,
         snaps: slots.keys().any(|x| x.contains(':')),
         note,
         head: rows("head"),
         body: lanes("body"),
         tail: lanes("tail"),
-        key: lanes("key"),
-        keyd: lanes("keyd"),
+        receptors: lanes("key"),
+        receptors_down: lanes("keyd"),
         mine: lanes("mine"),
         left: part("left"),
         right: part("right"),
         hint: part("hint"),
         light: part("light"),
         bottom: part("bottom"),
-        flashn: part("flashn"),
-        flashl: part("flashl"),
+        flash_note: part("flashn"),
+        flash_hold: part("flashl"),
         hit: HITS.iter().map(|h| part(&format!("hit{h}"))).collect(),
         combo: digits("combo", &[]),
         score: digits("score", &[".", "%"]),
@@ -2035,7 +2048,7 @@ pub fn prepare(skin: &Skin, k: usize, look: &Look) -> Ready {
         },
         images,
         first: 0,
-        set,
+        setup: set,
         note_h,
         shape,
     }

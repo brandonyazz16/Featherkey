@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Note {
-    pub t: f64,
+    pub time: f64,
     pub lane: usize,
     pub end: f64,
 } // end is 0 for a tap
@@ -21,7 +21,7 @@ pub struct Chart {
     pub name: String,
     pub notes: Vec<Note>,
     pub tempo: Option<Vec<Tempo>>,
-    pub mine: bool,
+    pub editable: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -34,8 +34,8 @@ pub struct Song {
     pub charts: Vec<Chart>,
     pub audio: Option<PathBuf>,
     pub preview: f64,
-    pub origin: String,
-    pub was: String,
+    pub pack: String,
+    pub original_title: String,
 }
 
 fn tempo_line(v: &str) -> Option<Tempo> {
@@ -66,7 +66,7 @@ pub fn parse(text: &str) -> Song {
             let ch = s.charts.last_mut().unwrap();
             if l < ch.keys {
                 ch.notes.push(Note {
-                    t: t / 1000.,
+                    time: t / 1000.,
                     lane: l,
                     end,
                 })
@@ -136,7 +136,7 @@ pub fn write(s: &Song, only_mine: bool) -> String {
         format!("length {}", s.length),
     ];
     o.extend(bpm(&s.tempo));
-    for c in s.charts.iter().filter(|c| !only_mine || c.mine) {
+    for c in s.charts.iter().filter(|c| !only_mine || c.editable) {
         let n = clean(&c.name);
         o.push(format!("chart {} {}", c.keys, if n.is_empty() { "Chart" } else { &n }));
         if let Some(t) = &c.tempo {
@@ -144,9 +144,9 @@ pub fn write(s: &Song, only_mine: bool) -> String {
         }
         o.extend(c.notes.iter().map(|n| {
             if n.end > 0. {
-                format!("{} {} {}", ms(n.t), n.lane, ms(n.end))
+                format!("{} {} {}", ms(n.time), n.lane, ms(n.end))
             } else {
-                format!("{} {}", ms(n.t), n.lane)
+                format!("{} {}", ms(n.time), n.lane)
             }
         }))
     }
@@ -186,16 +186,17 @@ impl Song {
 }
 
 impl Chart {
-    /// Notes per second along the song, at `n` spots: every one counts the notes in the second around it, at this speed.
+    /// Notes per second along the song, at `n` spots: every one counts the notes in the second around it, at this
+    /// speed.
     pub fn busy(&self, len: f64, n: usize, rate: f64) -> Vec<u32> {
         let (mut a, mut b) = (0, 0);
         (0..n)
             .map(|i| {
                 let t = (i as f64 + 0.5) / n as f64 * len;
-                while a < self.notes.len() && self.notes[a].t < t - rate / 2. {
+                while a < self.notes.len() && self.notes[a].time < t - rate / 2. {
                     a += 1
                 }
-                while b < self.notes.len() && self.notes[b].t < t + rate / 2. {
+                while b < self.notes.len() && self.notes[b].time < t + rate / 2. {
                     b += 1
                 }
                 (b.max(a) - a) as u32
@@ -207,7 +208,7 @@ impl Chart {
         if self.notes.len() < 2 {
             0.
         } else {
-            self.notes.len() as f64 / (self.notes[self.notes.len() - 1].t - self.notes[0].t).max(1.)
+            self.notes.len() as f64 / (self.notes[self.notes.len() - 1].time - self.notes[0].time).max(1.)
         }
     }
 }

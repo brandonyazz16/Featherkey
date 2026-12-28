@@ -1,4 +1,5 @@
-//! Play keys, read straight from Windows on their own thread and stamped the moment they arrive. A slow frame can't delay them.
+//! Play keys, read straight from Windows on their own thread and stamped the moment they arrive. A slow frame can't
+//! delay them.
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use std::time::Instant;
 
@@ -9,7 +10,8 @@ pub struct Key {
     pub down: bool,
 }
 
-/// Physical keys, named like the site names them so saved settings carry over. The number is the keyboard's own scan code.
+/// Physical keys, named like the site names them so saved settings carry over. The number is the keyboard's own scan
+/// code.
 pub const KEYS: &[(&str, u16)] = &[
     ("Escape", 1),
     ("Digit1", 2),

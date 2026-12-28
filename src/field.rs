@@ -19,10 +19,10 @@ pub struct Frame<'a> {
     pub skin: Option<&'a Ready>,
     pub speed: f64,
     pub even: bool,
-    pub fit: bool,
+    pub line_up: bool,
     pub mine: usize,
     pub hitboxes: bool,
-    pub art: u32,
+    pub note_shape: u32,
     pub keys: Option<&'a [String]>,
     pub mini: bool,
     pub edit: bool,
@@ -39,10 +39,10 @@ impl Frame<'_> {
 
 /// Where the lanes are: lane width, left edge and the height of the line.
 pub struct Geo {
-    pub lw: f32,
-    pub x0: f32,
-    pub rad: f32,
-    pub hit: f32,
+    pub lane_width: f32,
+    pub left: f32,
+    pub note_radius: f32,
+    pub hit_y: f32,
 }
 
 pub fn geo(look: &Look, k: usize, skin: Option<Kind>, w: f32, h: f32) -> Geo {
@@ -56,10 +56,10 @@ pub fn geo(look: &Look, k: usize, skin: Option<Kind>, w: f32, h: f32) -> Geo {
     let rad = lw / 2. * look.note / 100. - 2.;
     let hit = h * (1. - look.line / 100.);
     Geo {
-        lw,
-        x0,
-        rad,
-        hit: hit.min(match skin {
+        lane_width: lw,
+        left: x0,
+        note_radius: rad,
+        hit_y: hit.min(match skin {
             Some(Kind::Sm) => h - lw / 2.,
             Some(_) => h,
             None => h - rad - 6.,
@@ -77,9 +77,9 @@ fn spot(
     h: f32,
     size: &dyn Fn(f32) -> (f32, f32),
 ) -> (f32, f32, f32) {
-    let wide = g.lw * k as f32;
-    let mid = g.x0 + wide / 2.;
-    let (mut s, mut x) = (q.s, q.x * w);
+    let wide = g.lane_width * k as f32;
+    let mid = g.left + wide / 2.;
+    let (mut s, mut x) = (q.size, q.x * w);
     let (mut a, mut b) = size(s);
     if ((q.x - look.x) * w).abs() <= wide / 2. {
         x += mid - look.x * w;
@@ -89,20 +89,20 @@ fn spot(
         }
     } else {
         let left = x < mid;
-        let room = (if left { g.x0 } else { w - g.x0 - wide }) - 16.;
+        let room = (if left { g.left } else { w - g.left - wide }) - 16.;
         if if left {
-            x + a / 2. > g.x0 - 8.
+            x + a / 2. > g.left - 8.
         } else {
-            x - a / 2. < g.x0 + wide + 8.
+            x - a / 2. < g.left + wide + 8.
         } {
             if a > room && room > 60. {
                 s = (s * room / a).max(10.);
                 (a, b) = size(s)
             }
             x = if left {
-                g.x0 - 10. - a / 2.
+                g.left - 10. - a / 2.
             } else {
-                g.x0 + wide + 10. + a / 2.
+                g.left + wide + 10. + a / 2.
             }
         }
     }
@@ -117,10 +117,15 @@ fn spot(
 pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
     let (r, look) = (f.run, f.look);
     let k = r.lanes.len();
-    let skin = f.skin.filter(|s| s.k == k);
-    let g = geo(look, k, skin.map(|s| s.set.kind), w, h);
-    let Geo { lw, x0, rad, hit } = g;
-    let fy = |y: f32| if look.up { h - y } else { y };
+    let skin = f.skin.filter(|s| s.key_count == k);
+    let g = geo(look, k, skin.map(|s| s.setup.kind), w, h);
+    let Geo {
+        lane_width: lw,
+        left: x0,
+        note_radius: rad,
+        hit_y: hit,
+    } = g;
+    let fy = |y: f32| if look.upscroll { h - y } else { y };
     let now = r.now;
     let px = (hit as f64 / (11.485 / f.speed) / r.rate) as f32;
     let (np, sv) = (r.far(now), r.travel.is_some());
@@ -144,7 +149,7 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
     if let Some(s) = skin {
         skinned(p, f, s, &g, px, w, h, &veil)
     } else {
-        p.rect(x0, 0., lw * k as f32, h, rgb(look.bg));
+        p.rect(x0, 0., lw * k as f32, h, rgb(look.lane_color));
         let (color, hold, ring) = (rgb(look.color), rgb(look.hold), rgb(look.ring));
         for c in 0..k {
             let mx = x0 + (c as f32 + 0.5) * lw;
@@ -158,7 +163,7 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
             let mx = x0 + (c as f32 + 0.5) * lw;
             for n in &r.lanes[c][r.head[c]..] {
                 let held = n.state == State::Holding;
-                let y = if held { hit } else { hit - ((n.p - np) as f32) * px };
+                let y = if held { hit } else { hit - ((n.place - np) as f32) * px };
                 if y < -rad {
                     if sv {
                         continue;
@@ -174,7 +179,7 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
                     1.
                 };
                 if n.end > 0. {
-                    let (bw, top) = (rad * 0.78, hit - ((n.pe - np) as f32) * px);
+                    let (bw, top) = (rad * 0.78, hit - ((n.place_end - np) as f32) * px);
                     if y > top {
                         let col = if held && r.down[c] { color } else { hold };
                         let (a, b) = (fy(top.max(-50.)), fy(y));
@@ -191,9 +196,15 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
     }
     if r.mods.cover > 0 {
         let ch = hit * r.mods.cover as f32 / 100.;
-        let y = if look.up { h - ch } else { 0. };
+        let y = if look.upscroll { h - ch } else { 0. };
         p.rect(x0, y, lw * k as f32, ch, grey(22));
-        p.rect(x0, if look.up { y } else { ch - 2. }, lw * k as f32, 2., grey(156))
+        p.rect(
+            x0,
+            if look.upscroll { y } else { ch - 2. },
+            lw * k as f32,
+            2.,
+            grey(156),
+        )
     }
     if let Some(l) = f.keys {
         if now < 0. {
@@ -202,8 +213,8 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
                     &input::label(&l[c]),
                     x0 + (c as f32 + 0.5) * lw,
                     fy(skin
-                        .filter(|s| s.set.kind != Kind::Sm)
-                        .map_or(hit, |s| hit - s.note_h * lw / (s.set.w + s.set.sp) / 2.)),
+                        .filter(|s| s.setup.kind != Kind::Sm)
+                        .map_or(hit, |s| hit - s.note_h * lw / (s.setup.column + s.setup.spacing) / 2.)),
                     18.,
                     WHITE,
                     Align::Center,
@@ -229,7 +240,7 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
         let (x, y, s) = at("combo", &look.combo, 2.4, 1.1, 0.);
         p.turned(x, y, look.combo.turn);
         let t = r.combo.to_string();
-        if !skin.map_or(false, |q| digits(p, &q.combo, q.set.over[0], &t, x, y, s)) {
+        if !skin.map_or(false, |q| digits(p, &q.combo, q.setup.number_overlap[0], &t, x, y, s)) {
             p.loud(&t, x, y, s, WHITE, Align::Center)
         }
     }
@@ -258,9 +269,9 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
         for (d, t) in &r.errs {
             let a = 1. - (now - t) / 3.;
             if a > 0. {
-                let j = r.w.win.iter().position(|w| d.abs() <= *w).unwrap_or(4);
+                let j = r.windows.limits.iter().position(|w| d.abs() <= *w).unwrap_or(4);
                 p.rect(
-                    x + (*d / r.w.win[4]) as f32 * s / 2. - 1.5,
+                    x + (*d / r.windows.limits[4]) as f32 * s / 2. - 1.5,
                     y - 9.,
                     3.,
                     18.,
@@ -274,7 +285,7 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
         let (x, y, s) = at("score", &look.score, 4.7, 1.2, 0.);
         p.turned(x, y, look.score.turn);
         let t = format!("{:.2}%", r.percent());
-        if !skin.map_or(false, |q| digits(p, &q.score, q.set.over[1], &t, x, y, s)) {
+        if !skin.map_or(false, |q| digits(p, &q.score, q.setup.number_overlap[1], &t, x, y, s)) {
             p.loud(&t, x, y, s, WHITE, Align::Center)
         }
     }
@@ -290,7 +301,7 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
     }
     p.straight();
     if (r.mods.health || f.edit) && look.health.on {
-        let hp = if f.edit { 0.7 } else { r.hp };
+        let hp = if f.edit { 0.7 } else { r.health };
         let (x, y, s) = at("health", &look.health, 1., 0., 14.);
         p.turned(x, y, look.health.turn);
         p.rect(x - s / 2. - 2., y - 6., s + 4., 12., BLACK);
@@ -429,15 +440,15 @@ fn mines(p: &mut Pen, f: &Frame, g: &Geo, s: Option<&Ready>, px: f32, y0: f32, r
         return;
     }
     let np = r.far(r.now);
-    let up = f.look.up;
+    let up = f.look.upscroll;
     let k = r.lanes.len();
     for c in 0..k {
-        let cx = g.x0 + (c as f32 + 0.5) * g.lw;
-        for m in &r.mines[c][r.mh[c].min(r.mines[c].len())..] {
+        let cx = g.left + (c as f32 + 0.5) * g.lane_width;
+        for m in &r.mines[c][r.next_mine[c].min(r.mines[c].len())..] {
             if m.done {
                 continue;
             }
-            let y = y0 - ((m.p - np) as f32) * px;
+            let y = y0 - ((m.place - np) as f32) * px;
             if y < -rad {
                 if r.travel.is_some() {
                     continue;
@@ -449,19 +460,19 @@ fn mines(p: &mut Pen, f: &Frame, g: &Geo, s: Option<&Ready>, px: f32, y0: f32, r
             }
             if let Some(l) = s.filter(|_| f.mine == 0).and_then(|s| s.mine[c].has()) {
                 let s = s.unwrap();
-                let z = g.lw / (s.set.w + s.set.sp);
+                let z = g.lane_width / (s.setup.column + s.setup.spacing);
                 let i = frame_of(l, r.now / r.rate, 12.);
-                let (iw, ih) = (i.w * z, i.h * z);
+                let (iw, ih) = (i.width * z, i.height * z);
                 let y = if up { h - y } else { y };
                 if !i.blank {
                     p.picture(
-                        i.tex,
+                        i.texture,
                         cx - iw / 2.,
                         y - ih / 2.,
                         iw,
                         ih,
                         Put {
-                            uv: if up { [0., 1., 1., 0.] } else { PLAIN.uv },
+                            texture_area: if up { [0., 1., 1., 0.] } else { PLAIN.texture_area },
                             ..PLAIN
                         },
                     )
@@ -490,12 +501,13 @@ fn mines(p: &mut Pen, f: &Frame, g: &Geo, s: Option<&Ready>, px: f32, y0: f32, r
             };
             let d = rad * 192. / 88.;
             let y = if up { h - y } else { y };
-            p.picture(f.art + art as u32, cx - d / 2., y - d / 2., d, d, PLAIN)
+            p.picture(f.note_shape + art as u32, cx - d / 2., y - d / 2., d, d, PLAIN)
         }
     }
 }
 
-/// What the game really checks: each note's timing windows, drawn at the scroll speed. A press while a box covers the line counts.
+/// What the game really checks: each note's timing windows, drawn at the scroll speed. A press while a box covers
+/// the line counts.
 fn hit_boxes(p: &mut Pen, f: &Frame, g: &Geo, s: Option<&Ready>, px: f32, h: f32) {
     const C: [[u8; 3]; 5] = [
         [61, 255, 124],
@@ -504,13 +516,13 @@ fn hit_boxes(p: &mut Pen, f: &Frame, g: &Geo, s: Option<&Ready>, px: f32, h: f32
         [255, 156, 61],
         [255, 77, 77],
     ];
-    let (r, up, now) = (f.run, f.look.up, f.run.now);
+    let (r, up, now) = (f.run, f.look.upscroll, f.run.now);
     let np = r.far(now);
-    let mid = s.map_or(g.hit, |s| {
-        if s.set.kind == Kind::Sm {
-            g.hit
+    let mid = s.map_or(g.hit_y, |s| {
+        if s.setup.kind == Kind::Sm {
+            g.hit_y
         } else {
-            g.hit - s.note_h * g.lw / (s.set.w + s.set.sp) / 2.
+            g.hit_y - s.note_h * g.lane_width / (s.setup.column + s.setup.spacing) / 2.
         }
     });
     let fy = |y: f32| if up { h - y } else { y };
@@ -521,12 +533,12 @@ fn hit_boxes(p: &mut Pen, f: &Frame, g: &Geo, s: Option<&Ready>, px: f32, h: f32
         let (t, d) = (a.min(b), (a - b).abs());
         let c = rgb(C[j]);
         if full {
-            p.rect(x + 3., t, g.lw - 6., d, alpha(c, 0.12))
+            p.rect(x + 3., t, g.lane_width - 6., d, alpha(c, 0.12))
         }
         p.outline(
             x + 3.,
             t,
-            g.lw - 6.,
+            g.lane_width - 6.,
             d,
             0.,
             if full { 2. } else { 1. },
@@ -534,43 +546,49 @@ fn hit_boxes(p: &mut Pen, f: &Frame, g: &Geo, s: Option<&Ready>, px: f32, h: f32
         )
     };
     for c in 0..r.lanes.len() {
-        let x = g.x0 + c as f32 * g.lw;
+        let x = g.left + c as f32 * g.lane_width;
         let mut next = true;
         p.outline(
             x + 0.5,
             0.5,
-            g.lw - 1.,
+            g.lane_width - 1.,
             h - 1.,
             0.,
             1.,
             alpha(if r.down[c] { WHITE } else { grey(110) }, 0.5),
         );
         for n in &r.lanes[c][r.head[c]..] {
-            if mid - ((n.t - now - r.w.win[4] * r.rate) as f32) * px < 0. {
+            if mid - ((n.time - now - r.windows.limits[4] * r.rate) as f32) * px < 0. {
                 break;
             }
             if n.state == State::Waiting {
                 if next {
                     for j in (0..5).rev() {
-                        band(p, x, n.t, r.w.win[j], j, true)
+                        band(p, x, n.time, r.windows.limits[j], j, true)
                     }
                 } else {
-                    band(p, x, n.t, r.w.win[4], 4, false)
+                    band(p, x, n.time, r.windows.limits[4], 4, false)
                 }
                 next = false
             }
-            if n.end > 0. && r.rel {
+            if n.end > 0. && r.timed_releases {
                 if n.state == State::Holding {
                     for j in (0..5).rev() {
-                        band(p, x, n.end, r.w.win[j] * 1.5, j, true)
+                        band(p, x, n.end, r.windows.limits[j] * 1.5, j, true)
                     }
                 } else if n.state == State::Waiting {
-                    band(p, x, n.end, r.w.win[4] * 1.5, 4, false)
+                    band(p, x, n.end, r.windows.limits[4] * 1.5, 4, false)
                 }
             }
         }
     }
-    p.rect(g.x0, fy(mid) - 1., g.lw * r.lanes.len() as f32, 2., rgb([77, 210, 255]))
+    p.rect(
+        g.left,
+        fy(mid) - 1.,
+        g.lane_width * r.lanes.len() as f32,
+        2.,
+        rgb([77, 210, 255]),
+    )
 }
 
 /// Which picture of an animation is showing.
@@ -583,7 +601,7 @@ fn frame_of(l: &[Pic], t: f64, fps: f64) -> &Pic {
 }
 
 pub const PLAIN: Put = Put {
-    uv: [0., 0., 1., 1.],
+    texture_area: [0., 0., 1., 1.],
     color: WHITE,
     light: false,
     tile: false,
@@ -608,13 +626,13 @@ fn digits(p: &mut Pen, set: &[Part], over: f32, t: &str, x: f32, y: f32, s: f32)
     if l.is_empty() {
         return true;
     }
-    let z = s / l.iter().fold(0f32, |a, i| a.max(i.h));
+    let z = s / l.iter().fold(0f32, |a, i| a.max(i.height));
     let o = over * z;
-    let w = l.iter().map(|i| i.w * z).sum::<f32>() - o * (l.len() - 1) as f32;
+    let w = l.iter().map(|i| i.width * z).sum::<f32>() - o * (l.len() - 1) as f32;
     let mut q = x - w / 2.;
     for i in l {
-        p.picture(i.tex, q, y - i.h * z / 2., i.w * z, i.h * z, PLAIN);
-        q += i.w * z - o
+        p.picture(i.texture, q, y - i.height * z / 2., i.width * z, i.height * z, PLAIN);
+        q += i.width * z - o
     }
     true
 }
@@ -626,19 +644,19 @@ fn verdict(p: &mut Pen, s: &Ready, j: usize, age: f64, x: f32, y: f32, size: f32
         Slot::Has(l) => l,
     };
     let i = frame_of(l, age, 60.);
-    let z = if s.set.jh > 0. {
-        s.set.jh * h / i.h
+    let z = if s.setup.judge_height > 0. {
+        s.setup.judge_height * h / i.height
     } else {
         0.625 * h / 480.
     } * size
         / 26.;
     if !i.blank {
         p.picture(
-            i.tex,
-            x - i.w * z / 2.,
-            y - i.h * z / 2.,
-            i.w * z,
-            i.h * z,
+            i.texture,
+            x - i.width * z / 2.,
+            y - i.height * z / 2.,
+            i.width * z,
+            i.height * z,
             Put {
                 color: alpha(WHITE, a),
                 ..PLAIN
@@ -648,7 +666,8 @@ fn verdict(p: &mut Pen, s: &Ready, j: usize, age: f64, x: f32, y: f32, size: f32
     true
 }
 
-/// Receptors reshaped and moved so they sit exactly around a note at the line, and notes sized to fill them. For skins whose parts don't agree with each other.
+/// Receptors reshaped and moved so they sit exactly around a note at the line, and notes sized to fill them. For
+/// skins whose parts don't agree with each other.
 pub struct Fit {
     pub note: f32,
     pub head: f32,
@@ -658,7 +677,7 @@ pub struct Fit {
 }
 
 pub fn fit(s: &Ready, w: f32, z: f32, hit: f32) -> Option<Fit> {
-    let q = &s.set;
+    let q = &s.setup;
     if q.kind == Kind::Sm {
         return None;
     }
@@ -666,12 +685,16 @@ pub fn fit(s: &Ready, w: f32, z: f32, hit: f32) -> Option<Fit> {
     let first = |l: &Part| {
         l.has()
             .map(|l| l[0].clone())
-            .filter(|i| !i.blank && i.w > 0. && i.bounds[2] > i.bounds[0])
+            .filter(|i| !i.blank && i.width > 0. && i.bounds[2] > i.bounds[0])
     };
-    let (n, k) = (first(&s.note[0][0])?, first(&s.key[0])?);
-    let tall = |i: &Pic| i.h * q.high / i.w * z;
+    let (n, k) = (first(&s.note[0][0])?, first(&s.receptors[0])?);
+    let tall = |i: &Pic| i.height * q.note_scale_width / i.width * z;
     let nh = tall(&n);
-    let full = if osu { k.h * 0.625 * z } else { k.h / k.w * w };
+    let full = if osu {
+        k.height * 0.625 * z
+    } else {
+        k.height / k.width * w
+    };
     let vis = |i: &Pic, h: f32| ((i.bounds[2] - i.bounds[0]) * w, (i.bounds[3] - i.bounds[1]) * h);
     let ((nw, nv), (kw, kv)) = (vis(&n, nh), vis(&k, full));
     if nw < w * 0.5 || kw < w * 0.5 || !(0.6..1.67).contains(&(nv / nw)) || !(0.6..1.67).contains(&(kv / kw)) {
@@ -680,9 +703,9 @@ pub fn fit(s: &Ready, w: f32, z: f32, hit: f32) -> Option<Fit> {
     let half = |i: &Pic| (i.bounds[1] + i.bounds[3]) / 2.;
     let mid = hit - nh + half(&n) * nh;
     let was = if osu {
-        hit + (480. - q.hp) * z - full
+        hit + (480. - q.hit_line) * z - full
     } else {
-        hit - q.hpo * z
+        hit - q.hit_offset * z
     } + half(&k) * full;
     if (was - mid).abs() > w * 0.35 {
         return None;
@@ -700,18 +723,18 @@ pub fn fit(s: &Ready, w: f32, z: f32, hit: f32) -> Option<Fit> {
 
 /// Lanes, receptors, notes and holds from a skin. Scrolling up is the same picture, flipped.
 fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32, veil: &dyn Fn(&mut Pen)) {
-    let (r, u, q) = (f.run, f.look, &s.set);
-    let k = s.k;
-    let (lw, x0, hit, now) = (g.lw, g.x0, g.hit, r.now);
+    let (r, u, q) = (f.run, f.look, &s.setup);
+    let k = s.key_count;
+    let (lw, x0, hit, now) = (g.lane_width, g.left, g.hit_y, r.now);
     let (np, sv) = (r.far(now), r.travel.is_some());
     let big = h / 480.;
-    let z = lw / (q.w + q.sp);
-    let w = q.w * z;
+    let z = lw / (q.column + q.spacing);
+    let w = q.column * z;
     let clock = now / r.rate;
     let (qv, sm) = (q.kind == Kind::Quaver, q.kind == Kind::Sm);
     let wide = lw * k as f32;
     let mid = |c: usize| x0 + (c as f32 + 0.5) * lw;
-    let up = u.up;
+    let up = u.upscroll;
     let beat = crate::chart::beat_at(&r.tempo, now).rem_euclid(1.);
 
     fn pulse(l: &[Pic], sm: bool, beat: f64, clock: f64) -> &Pic {
@@ -731,7 +754,7 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
         } else {
             (y, uv)
         };
-        p.picture(i.tex, x, y, iw, ih, Put { uv, ..o })
+        p.picture(i.texture, x, y, iw, ih, Put { texture_area: uv, ..o })
     };
     // the see-through edges of a picture are never drawn
     let img = |p: &mut Pen, i: &Pic, cx: f32, top: f32, iw: f32, ih: f32, flip: bool, o: Put| {
@@ -757,34 +780,36 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
         let q = u.group(id);
         let i = in_lane(id);
         Grp {
-            on: !q.off,
+            shown: !q.off,
             dx: if i > 0 { 0. } else { q.dx * big },
             dy: if i == 1 { 0. } else { q.dy * if i > 0 { z } else { big } },
-            s: q.s / 100.,
-            h: q.h / 100.,
+            size: q.size / 100.,
+            height: q.height / 100.,
         }
     };
     let mark = |id: &'static str, cx: f32, top: f32, w: f32, bh: f32| {
         f.mark(id, cx, if up { h - top - bh / 2. } else { top + bh / 2. }, w, bh)
     };
-    if q.bga > 0. {
-        p.rect(x0, 0., wide, h, alpha(rgb(u.bg), q.bga))
+    if q.back_alpha > 0. {
+        p.rect(x0, 0., wide, h, alpha(rgb(u.lane_color), q.back_alpha))
     }
     for (id, part) in [("left", &s.left), ("right", &s.right)] {
         let o = grp(id);
-        let Some(l) = part.has().filter(|_| o.on) else { continue };
+        let Some(l) = part.has().filter(|_| o.shown) else {
+            continue;
+        };
         let i = frame_of(l, clock, 60.);
         let iw = if qv {
-            i.w / i.h * h
+            i.width / i.height * h
         } else if sm {
-            if i.w <= 20. {
-                (i.w * 0.23 * z).max(2.)
+            if i.width <= 20. {
+                (i.width * 0.23 * z).max(2.)
             } else {
-                i.w * h / 1080.
+                i.width * h / 1080.
             }
         } else {
-            i.w * 0.625 * big
-        } * o.s;
+            i.width * 0.625 * big
+        } * o.size;
         let x = if id == "left" { x0 - iw } else { x0 + wide } + o.dx;
         img(p, i, x + iw / 2., o.dy, iw, h, false, PLAIN);
         mark(id, x + iw / 2., o.dy, iw, h)
@@ -792,24 +817,24 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
     {
         let o = grp("light");
         mark("light", x0 + wide / 2., hit - 60. + o.dy, wide, 60.);
-        if let Some(l) = s.light.has().filter(|_| o.on) {
+        if let Some(l) = s.light.has().filter(|_| o.shown) {
             for c in 0..k {
                 if r.down[c] {
                     let i = frame_of(l, clock, 60.);
                     let ih = if qv {
-                        i.h / i.w * w * q.ls
+                        i.height / i.width * w * q.light_scale
                     } else {
-                        h.min(i.h * 0.625 * big)
-                    } * o.s;
+                        h.min(i.height * 0.625 * big)
+                    } * o.size;
                     let t = q.tint[c];
                     img(
                         p,
                         i,
                         mid(c),
                         if qv {
-                            hit - (q.hpo + q.lo) * z
+                            hit - (q.hit_offset + q.light_offset) * z
                         } else {
-                            hit + (q.lp - q.hp) * z
+                            hit + (q.light_line - q.hit_line) * z
                         } - ih
                             + o.dy,
                         w,
@@ -826,9 +851,13 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
     }
     {
         let o = grp("hint");
-        if let Some(l) = s.hint.has().filter(|_| o.on) {
+        if let Some(l) = s.hint.has().filter(|_| o.shown) {
             let i = frame_of(l, clock, 60.);
-            let ih = if qv { i.h / i.w * wide } else { i.h * 0.625 * big } * o.s;
+            let ih = if qv {
+                i.height / i.width * wide
+            } else {
+                i.height * 0.625 * big
+            } * o.size;
             img(
                 p,
                 i,
@@ -844,38 +873,42 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
         }
     }
     let note_h = s.note_h * z;
-    let fits = if f.fit { fit(s, w, z, hit) } else { None };
+    let fits = if f.line_up { fit(s, w, z, hit) } else { None };
     let keys = |p: &mut Pen| {
         let o = grp("keys");
-        if !o.on {
+        if !o.shown {
             return;
         }
         let mut big = (0f32, 0f32);
         for c in 0..k {
-            let part = if r.down[c] { &s.keyd[c] } else { &s.key[c] };
+            let part = if r.down[c] {
+                &s.receptors_down[c]
+            } else {
+                &s.receptors[c]
+            };
             let part = if r.down[c] && matches!(part, Slot::Missing) {
-                &s.key[c]
+                &s.receptors[c]
             } else {
                 part
             };
             let Some(l) = part.has() else {
-                if q.kind != Kind::Osu && matches!(s.key[c], Slot::Missing) && !r.down[c] {
+                if q.kind != Kind::Osu && matches!(s.receptors[c], Slot::Missing) && !r.down[c] {
                     let y = if sm { hit } else { hit - w / 2. };
                     p.ring(mid(c), if up { h - y } else { y }, w / 2. - 1.5, 3., rgb(u.ring))
                 }
                 continue;
             };
-            if r.down[c] && matches!(s.keyd[c], Slot::Empty) {
+            if r.down[c] && matches!(s.receptors_down[c], Slot::Empty) {
                 continue;
             }
             let i = pulse(l, sm, beat, clock);
-            let iw = if sm { i.w * z } else { w } * o.s;
+            let iw = if sm { i.width * z } else { w } * o.size;
             let full = if qv {
-                i.h / i.w * w
+                i.height / i.width * w
             } else {
-                i.h * if sm { 1. } else { 0.625 } * z
+                i.height * if sm { 1. } else { 0.625 } * z
             };
-            let v = o.s * o.h * fits.as_ref().map_or(1., |x| x.tall);
+            let v = o.size * o.height * fits.as_ref().map_or(1., |x| x.tall);
             let ih = full * v;
             let m0 = hit - note_h / 2.;
             let top = if let Some(x) = &fits {
@@ -884,9 +917,9 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
                 hit - ih / 2.
             } else {
                 m0 + ((if qv {
-                    hit - q.hpo * z
+                    hit - q.hit_offset * z
                 } else {
-                    hit + (480. - q.hp) * z - full
+                    hit + (480. - q.hit_line) * z - full
                 }) - m0)
                     * v
             } + o.dy;
@@ -902,13 +935,13 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
             mark("keys", x0 + wide / 2., big.1, wide, big.0)
         }
     };
-    if q.under {
+    if q.keys_under_notes {
         keys(p)
     }
     let (mut nn, tt, bb, mut aa) = (grp("notes"), grp("tails"), grp("bodies"), grp("heads"));
     if let Some(x) = &fits {
-        nn.s *= x.note;
-        aa.s *= x.head
+        nn.size *= x.note;
+        aa.size *= x.head
     }
     let stands = |y: f32, h: f32, z: f32| if sm { y - h / 2. } else { y - h / z / 2. - h / 2. };
     veil(p);
@@ -918,17 +951,22 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
             let i = frame_of(l.has()?, clock, 60.);
             (!i.blank).then(|| {
                 (
-                    if sm { i.w * z } else { w } * v,
-                    if sm { i.h } else { i.h * q.high / i.w } * z * v,
+                    if sm { i.width * z } else { w } * v,
+                    if sm {
+                        i.height
+                    } else {
+                        i.height * q.note_scale_width / i.width
+                    } * z
+                        * v,
                 )
             })
         };
         let show = |l: &Part, v: f32| -> Option<(Pic, f32, f32)> {
             high(l, v).map(|(a, b)| (frame_of(l.has().unwrap(), clock, 60.).clone(), a, b))
         };
-        let tl = show(&s.tail[c], tt.s);
+        let tl = show(&s.tail[c], tt.size);
         let bd = s.body[c].has().map(|l| frame_of(l, clock, 60.)).filter(|i| !i.blank);
-        let row = |n: &Live| if s.snaps { n.row as usize } else { 0 };
+        let row = |n: &Live| if s.snaps { n.snap as usize } else { 0 };
         let pick = |l: &'_ Vec<Part>, q: usize| -> usize {
             if q > 0 && !matches!(l[q], Slot::Missing | Slot::Empty) {
                 q
@@ -938,7 +976,7 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
         };
         for n in &r.lanes[c][r.head[c]..] {
             let held = n.state == State::Holding;
-            let y = if held { hit } else { hit - ((n.p - np) as f32) * px };
+            let y = if held { hit } else { hit - ((n.place - np) as f32) * px };
             if y < -lw * 2. {
                 if sv {
                     continue;
@@ -964,10 +1002,10 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
                 let hd = {
                     let l = &s.head[c];
                     let q = pick(l, row(n));
-                    high(&l[q], aa.s).map(|x| (q, x.0, x.1))
+                    high(&l[q], aa.size).map(|x| (q, x.0, x.1))
                 };
-                let y2 = hit - ((n.pe - np) as f32) * px;
-                let half = hd.map_or(w, |x| x.2 / aa.s) / 2.;
+                let y2 = hit - ((n.place_end - np) as f32) * px;
+                let half = hd.map_or(w, |x| x.2 / aa.size) / 2.;
                 let mut top = if qv {
                     y2 - tl.as_ref().map_or(0., |t| t.2 / 2.)
                 } else if sm {
@@ -975,18 +1013,22 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
                 } else {
                     y2 - half
                 } + bb.dy;
-                let mut end = tl.as_ref().map_or(0., |t| if sm { y2 + q.cap * z - t.2 } else { let m = y2 - half; m + (y2 - t.2 / tt.s - m) * tt.s } + tt.dy);
+                let mut end = tl.as_ref().map_or(
+                    0.,
+                    |t| if sm { y2 + q.cap * z - t.2 } else { let m = y2 - half; m + (y2 - t.2 / tt.size - m) * tt.size } + tt.dy,
+                );
                 if f.even {
-                    // slide the end so that what you see of it always reaches the middle of the receptor at the moment to let go
+                    // slide the end so that what you see of it always reaches the middle of the receptor at the
+                    // moment to let go
                     let tip = if sm { y2 } else { y2 - half };
-                    let bv = bd.filter(|_| bb.on).map_or(f32::INFINITY, |b| {
+                    let bv = bd.filter(|_| bb.shown).map_or(f32::INFINITY, |b| {
                         if q.body == 1 {
-                            top + b.rows[0] * w * bb.s / b.w * b.h
+                            top + b.rows[0] * w * bb.size / b.width * b.height
                         } else {
                             top
                         }
                     });
-                    let tv = tl.as_ref().filter(|_| tt.on).map_or(f32::INFINITY, |t| {
+                    let tv = tl.as_ref().filter(|_| tt.shown).map_or(f32::INFINITY, |t| {
                         end + if q.flip { 1. - t.0.rows[1] } else { t.0.rows[0] } * t.2
                     });
                     let shift = tip - bv.min(tv);
@@ -996,9 +1038,9 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
                     }
                 }
                 let len = if sm { y } else { y - half } + bb.dy - top;
-                if let Some(b) = bd.filter(|_| bb.on && len > 1.) {
-                    let bw = if sm { b.w * z } else { w } * bb.s;
-                    let natural = bw / b.w * b.h;
+                if let Some(b) = bd.filter(|_| bb.shown && len > 1.) {
+                    let bw = if sm { b.width * z } else { w } * bb.size;
+                    let natural = bw / b.width * b.height;
                     let skip = if f.even && q.body == 1 {
                         (b.rows[0] * natural - 2.).max(0.)
                     } else {
@@ -1032,10 +1074,10 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
                         }
                     }
                 }
-                if let Some(t) = tl.as_ref().filter(|_| tt.on && (!sm || f.even || len > 0.)) {
+                if let Some(t) = tl.as_ref().filter(|_| tt.shown && (!sm || f.even || len > 0.)) {
                     let mut t = t.clone();
                     if f.even {
-                        let (rows, soft) = (t.0.rows, 3. / t.0.h.max(1.));
+                        let (rows, soft) = (t.0.rows, 3. / t.0.height.max(1.));
                         let part = (if sm { y } else { y - half } - end) / t.2;
                         let b = &mut t.0.bounds;
                         if q.flip {
@@ -1051,27 +1093,27 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
                     }
                     img(p, &t.0, cx, end, t.1, t.2, q.flip, Put { joins: true, ..o })
                 }
-                if let Some((i, a, b)) = hd.filter(|_| aa.on) {
+                if let Some((i, a, b)) = hd.filter(|_| aa.shown) {
                     img(
                         p,
                         frame_of(s.head[c][i].has().unwrap(), clock, 60.),
                         cx,
-                        stands(y, b, aa.s) + aa.dy,
+                        stands(y, b, aa.size) + aa.dy,
                         a,
                         b,
                         false,
                         o,
                     )
                 }
-            } else if nn.on {
+            } else if nn.shown {
                 let l = &s.note[c];
                 let i = pick(l, row(n));
-                if let Some((a, b)) = high(&l[i], nn.s) {
+                if let Some((a, b)) = high(&l[i], nn.size) {
                     img(
                         p,
                         frame_of(l[i].has().unwrap(), clock, 60.),
                         cx,
-                        stands(y, b, nn.s) + nn.dy,
+                        stands(y, b, nn.size) + nn.dy,
                         a,
                         b,
                         false,
@@ -1101,17 +1143,17 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
         h,
     );
     p.veil_off();
-    if !q.under {
+    if !q.keys_under_notes {
         keys(p)
     }
     {
         let o = grp("flash");
-        if o.on {
+        if o.shown {
             mark("flash", x0 + wide / 2., hit - lw / 2. + o.dy, wide, lw);
             for c in 0..k {
                 let age = (now - r.hit_at[c]) / r.rate;
                 let on = r.hold_fx[c];
-                let Some(l) = (if on { &s.flashl } else { &s.flashn }).has() else {
+                let Some(l) = (if on { &s.flash_hold } else { &s.flash_note }).has() else {
                     continue;
                 };
                 if (!on && age > 0.2) || age < 0. {
@@ -1121,17 +1163,17 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
                 let v = if sm {
                     z
                 } else if qv {
-                    q.hls[on as usize] * h / 1080.
+                    q.flash_scale[on as usize] * h / 1080.
                 } else {
-                    (if q.fw > 0. { q.fw } else { q.w }) / 30. * 0.625 * z
-                } * o.s;
+                    (if q.flash_width > 0. { q.flash_width } else { q.column }) / 30. * 0.625 * z
+                } * o.size;
                 img(
                     p,
                     i,
                     mid(c),
-                    hit - if qv { q.hpo * z - w / 2. } else { 0. } - i.h * v / 2. + o.dy,
-                    i.w * v,
-                    i.h * v,
+                    hit - if qv { q.hit_offset * z - w / 2. } else { 0. } - i.height * v / 2. + o.dy,
+                    i.width * v,
+                    i.height * v,
                     false,
                     Put {
                         color: alpha(WHITE, if on { 1. } else { 1. - (age / 0.2) as f32 }),
@@ -1144,9 +1186,9 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
     }
     {
         let o = grp("bottom");
-        if let Some(l) = s.bottom.has().filter(|_| o.on) {
+        if let Some(l) = s.bottom.has().filter(|_| o.shown) {
             let i = frame_of(l, clock, 60.);
-            let (iw, ih) = (i.w * big * o.s, i.h * big * o.s);
+            let (iw, ih) = (i.width * big * o.size, i.height * big * o.size);
             img(p, i, x0 + wide / 2. + o.dx, h - ih + o.dy, iw, ih, false, PLAIN);
             mark("bottom", x0 + wide / 2. + o.dx, h - ih + o.dy, iw, ih)
         }
@@ -1154,11 +1196,11 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
 }
 
 struct Grp {
-    on: bool,
+    shown: bool,
     dx: f32,
     dy: f32,
-    s: f32,
-    h: f32,
+    size: f32,
+    height: f32,
 }
 
 /// Every box is one hit window with its ms, zoomed to where your hits are.
@@ -1166,7 +1208,7 @@ pub fn plot(p: &mut Pen, r: &Record, x: f32, y: f32, w: f32, h: f32) {
     if w < 120. || h < 40. {
         return;
     }
-    let wn = r.win;
+    let wn = r.windows;
     let mut all: Vec<f64> = r
         .hits
         .iter()

@@ -6,7 +6,7 @@ use crate::chart::Note;
 pub fn stars(notes: &[Note], keys: usize, rate: f64) -> f64 {
     let mut l: Vec<(f64, f64, usize)> = notes
         .iter()
-        .map(|n| (n.t * 1000., n.end.max(n.t) * 1000., n.lane))
+        .map(|n| (n.time * 1000., n.end.max(n.time) * 1000., n.lane))
         .collect();
     if l.len() < 2 {
         return 0.;

@@ -1,4 +1,5 @@
-//! Buttons, sliders and switches. Drawn and checked in the same call, nothing is remembered between frames except what is being dragged.
+//! Buttons, sliders and switches. Drawn and checked in the same call, nothing is remembered between frames except
+//! what is being dragged.
 use crate::gfx::*;
 pub const MID: Rgba = grey(38);
 pub const PANEL: Rgba = grey(26);

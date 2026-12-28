@@ -1,4 +1,5 @@
-//! Writes every chart of a store out for the real calculators, with our own stars beside it. FK_DUMP is the file to write.
+//! Writes every chart of a store out for the real calculators, with our own stars beside it. FK_DUMP is the file to
+//! write.
 use featherkey::{rating, store::Store};
 #[test]
 fn dump() {
@@ -15,14 +16,15 @@ fn dump() {
                 rating::stars(&c.notes, c.keys, 1.)
             );
             for n in &c.notes {
-                o += &format!("{} {} {}\n", n.t, n.lane, n.end)
+                o += &format!("{} {} {}\n", n.time, n.lane, n.end)
             }
         }
     }
     std::fs::write(f, o).unwrap()
 }
 
-/// Our Etterna numbers against Etterna's own calculator. FK_CHARTS holds the charts, FK_MINA its answers, a line for each chart and speed.
+/// Our Etterna numbers against Etterna's own calculator. FK_CHARTS holds the charts, FK_MINA its answers, a line for
+/// each chart and speed.
 #[test]
 fn like_etterna() {
     let (Ok(f), Ok(m)) = (std::env::var("FK_CHARTS"), std::env::var("FK_MINA")) else {
@@ -38,7 +40,7 @@ fn like_etterna() {
                 .map(|r| {
                     let v: Vec<f64> = r.split(' ').map(|x| x.parse().unwrap()).collect();
                     featherkey::chart::Note {
-                        t: v[0],
+                        time: v[0],
                         lane: v[1] as usize,
                         end: v[2],
                     }
@@ -80,7 +82,7 @@ fn sane() {
     let n = |l: &Vec<(f64, usize)>| {
         l.iter()
             .map(|x| featherkey::chart::Note {
-                t: x.0,
+                time: x.0,
                 lane: x.1,
                 end: 0.,
             })

@@ -158,7 +158,11 @@ pub fn tidy_notes(mut l: Vec<(f64, i64, f64)>, keys: usize) -> Vec<Note> {
             continue;
         }
         last[c] = if e > 0. { e } else { t };
-        o.push(Note { t, lane: c, end: e })
+        o.push(Note {
+            time: t,
+            lane: c,
+            end: e,
+        })
     }
     o
 }
@@ -1082,7 +1086,7 @@ impl Store {
         }
         if !names.is_empty() {
             self.load_skins();
-            self.set.skin = format!("skin:{}", names[0]);
+            self.settings.skin = format!("skin:{}", names[0]);
             said.push(if names.len() == 1 {
                 format!("Added the skin {}.", names[0])
             } else {
@@ -1122,14 +1126,14 @@ impl Store {
                 name: "New chart".into(),
                 notes: vec![],
                 tempo: None,
-                mine: true,
+                editable: true,
             }],
             ..Default::default()
         };
         self.keep_song(&mut s, Some(&b), &[]).map_err(|e| e.to_string())?;
         self.songs.push(s);
-        self.set.song = title.clone();
-        self.set.pick = 0;
+        self.settings.song = title.clone();
+        self.settings.pick = 0;
         self.opened = true;
         Ok(format!("Added {title}, {bpm} BPM. Check the beat with the metronome."))
     }
@@ -1158,7 +1162,7 @@ impl Store {
             if tempo != home.tempo {
                 c.tempo = Some(tempo)
             }
-            c.mine = true;
+            c.editable = true;
             home.charts.push(c);
             n += 1
         }
@@ -1166,8 +1170,8 @@ impl Store {
             return Ok("You already have those charts.".into());
         }
         self.keep_song(&mut home, None, &[]).map_err(|e| e.to_string())?;
-        self.set.song = home.title.clone();
-        self.set.pick = home.charts.len() - n;
+        self.settings.song = home.title.clone();
+        self.settings.pick = home.charts.len() - n;
         self.songs[i] = home;
         Ok(format!("Added {} to {}.", many(n, "chart"), x.title))
     }
@@ -1231,7 +1235,7 @@ impl Store {
                         name: c.name,
                         notes,
                         tempo: None,
-                        mine: true,
+                        editable: true,
                     },
                     tidy_bpm(c.bpm),
                 ))
@@ -1338,7 +1342,7 @@ impl Store {
                 continue;
             }
             let mut l: Vec<(Chart, Vec<Tempo>)> = g.charts.drain(..).zip(g.tempos.drain(..)).collect();
-            let nps = |c: &Chart| c.notes.len() as f64 / (c.notes[c.notes.len() - 1].t - c.notes[0].t).max(1.);
+            let nps = |c: &Chart| c.notes.len() as f64 / (c.notes[c.notes.len() - 1].time - c.notes[0].time).max(1.);
             let nps = |c: &Chart| if c.notes.len() < 2 { 0. } else { nps(c) };
             l.sort_by(|a, b| a.0.keys.cmp(&b.0.keys).then(nps(&a.0).total_cmp(&nps(&b.0))));
             let size = audio.size();
@@ -1347,7 +1351,11 @@ impl Store {
                     .as_ref()
                     .and_then(|a| fs::metadata(a).ok())
                     .map_or(false, |m| m.len() == size)
-                    && (if s.was.is_empty() { &s.title } else { &s.was }) == &g.title
+                    && (if s.original_title.is_empty() {
+                        &s.title
+                    } else {
+                        &s.original_title
+                    }) == &g.title
                     && s.artist == g.artist
             });
             let fresh = at.is_none();
@@ -1367,12 +1375,12 @@ impl Store {
                                 .iter()
                                 .rev()
                                 .take(60)
-                                .fold(0f64, |a, n| a.max(if n.end > 0. { n.end } else { n.t }))
+                                .fold(0f64, |a, n| a.max(if n.end > 0. { n.end } else { n.time }))
                         })
                         .fold(0., f64::max);
                     Song {
                         id: format!("own:{now}-{}", i + 1),
-                        was: if t != g.title { g.title.clone() } else { String::new() },
+                        original_title: if t != g.title { g.title.clone() } else { String::new() },
                         title: t,
                         artist: g.artist.clone(),
                         length: end.ceil() + 1.,
@@ -1380,7 +1388,7 @@ impl Store {
                         charts: vec![],
                         audio: None,
                         preview: 0.,
-                        origin: g.pack.clone(),
+                        pack: g.pack.clone(),
                     }
                 }
             };
@@ -1392,7 +1400,7 @@ impl Store {
                         && q.notes
                             .iter()
                             .zip(&c.notes)
-                            .all(|(a, b)| a.lane == b.lane && (a.t - b.t).abs() < 0.001)
+                            .all(|(a, b)| a.lane == b.lane && (a.time - b.time).abs() < 0.001)
                 }) {
                     twice += 1;
                     continue;
@@ -1458,7 +1466,7 @@ impl Store {
                     None if alone => String::new(),
                     None => clean(&g.pack).replace(['/', '\\'], "-"),
                 };
-                self.set.home.insert(home.id.clone(), p);
+                self.settings.folder_of.insert(home.id.clone(), p);
                 new += 1
             }
             added_all += added;
@@ -1469,8 +1477,8 @@ impl Store {
             }
         }
         if let Some(t) = first {
-            self.set.song = t;
-            self.set.pick = 0
+            self.settings.song = t;
+            self.settings.pick = 0
         }
         let why: Vec<String> = skipped
             .iter()
@@ -1594,7 +1602,24 @@ impl Store {
                 fs::write(d.join(&n), &b).map_err(|e| e.to_string())?;
                 files.push(json!([p, n]))
             }
-            fs::write(d.join("skin.json"), json!({ "v": 2, "meta": { "id": id, "name": title, "kind": kind, "ini": ini, "texts": texts, "dims": dims, "total": mine.len() }, "files": files }).to_string()).map_err(|e| e.to_string())?;
+            fs::write(
+                d.join("skin.json"),
+                json!({
+                    "v": 2,
+                    "meta": {
+                        "id": id,
+                        "name": title,
+                        "kind": kind,
+                        "ini": ini,
+                        "texts": texts,
+                        "dims": dims,
+                        "total": mine.len(),
+                    },
+                    "files": files,
+                })
+                .to_string(),
+            )
+            .map_err(|e| e.to_string())?;
             made.push(title)
         }
         Ok(made)

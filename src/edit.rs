@@ -45,7 +45,7 @@ pub struct Edit {
     pub run: Run,
     pub(super) from: f64,
     pub(super) clock: Instant,
-    pub sel: String,
+    pub selected: String,
     drag: Option<Drag>,
     past: Vec<(Look, f64)>,
     was: (Look, f64),
@@ -89,7 +89,7 @@ fn color<'a>(l: &'a mut Look, id: &str) -> &'a mut [u8; 3] {
         "color" => &mut l.color,
         "hold" => &mut l.hold,
         "ring" => &mut l.ring,
-        _ => &mut l.bg,
+        _ => &mut l.lane_color,
     }
 }
 
@@ -180,23 +180,23 @@ impl Core {
     pub(super) fn customize(&mut self) {
         let st = self.st();
         let s = &st.songs[self.song];
-        let c = &s.charts[st.set.pick];
+        let c = &s.charts[st.settings.pick];
         if c.notes.is_empty() {
-            self.say = "This chart is empty.".into();
+            self.message = "This chart is empty.".into();
             return;
         }
         let mut run = Run::new(
             s,
             c,
             true,
-            st.set.rate,
+            st.settings.rate,
             4,
             false,
             Mods::default(),
             7,
             &Extras::default(),
         );
-        run.osu_on = st.set.osu_acc;
+        run.osu_on = st.settings.osu_acc;
         let from = if run.end > 30. {
             20f64.max(run.start - 1.)
         } else {
@@ -204,15 +204,15 @@ impl Core {
         };
         let now = self.music_at().filter(|_| self.going());
         let go = now
-            .map(|t| t - st.set.offset / 1000.)
+            .map(|t| t - st.settings.offset / 1000.)
             .filter(|t| *t > run.start - 3. && *t < run.end - 1.);
         run.skip_to(go.unwrap_or(from));
-        let was = (st.set.look.clone(), st.set.speed);
+        let was = (st.settings.look.clone(), st.settings.speed);
         self.edit = Some(Box::new(Edit {
             run,
             from,
             clock: Instant::now(),
-            sel: "lanes".into(),
+            selected: "lanes".into(),
             drag: None,
             past: vec![],
             was,
@@ -297,9 +297,9 @@ impl Core {
             _ => return,
         };
         let e = self.edit.as_ref().unwrap();
-        let (sel, (w, h)) = (e.sel.clone(), e.size);
+        let (sel, (w, h)) = (e.selected.clone(), e.size);
         let u = &mut self.set().look;
-        let up = if u.up { -1. } else { 1. };
+        let up = if u.upscroll { -1. } else { 1. };
         let id = if in_lane(&sel) == 1 { "lanes" } else { &sel };
         if id == "lanes" {
             shift_lanes(u, (u.x + dx / w).clamp(0., 1.), w, h);
@@ -328,14 +328,18 @@ impl Core {
         let e = self.edit.as_ref().unwrap();
         let u = &self.cfg().look;
         let k = e.run.lanes.len();
-        let skin = self.ready.as_ref().filter(|r| r.0.k == k).map(|r| r.0.set.kind);
+        let skin = self
+            .ready
+            .as_ref()
+            .filter(|r| r.0.key_count == k)
+            .map(|r| r.0.setup.kind);
         let g = field::geo(u, k, skin, e.size.0, e.size.1);
         let (lift, tall) = self.lift(&g);
-        let y = g.hit - lift;
+        let y = g.hit_y - lift;
         let lanes = (
-            g.x0 + g.lw * k as f32 / 2.,
-            if u.up { e.size.1 - y } else { y },
-            g.lw * k as f32,
+            g.left + g.lane_width * k as f32 / 2.,
+            if u.upscroll { e.size.1 - y } else { y },
+            g.lane_width * k as f32,
             tall,
         );
         if id == "lanes" || in_lane(id) == 1 {
@@ -350,7 +354,7 @@ impl Core {
 
     /// Turns the picked part so its handle points at the mouse. It catches on straight, 45 and 90 degrees.
     fn spin_to(&mut self, x: f32, y: f32) {
-        let sel = self.edit.as_ref().unwrap().sel.clone();
+        let sel = self.edit.as_ref().unwrap().selected.clone();
         let Some(b) = self.edit_box(&sel) else { return };
         let up = knob(&b, 0.).1;
         let a = ((x - b.0) * up).atan2((b.1 - y) * up).to_degrees();
@@ -365,15 +369,15 @@ impl Core {
     fn lift(&self, g: &field::Geo) -> (f32, f32) {
         match &self.ready {
             Some((r, _)) if self.cfg().look.skinned => {
-                let s = &r.set;
-                let t = r.note_h * g.lw / (s.w + s.sp);
+                let s = &r.setup;
+                let t = r.note_h * g.lane_width / (s.column + s.spacing);
                 if s.kind == Kind::Sm {
-                    (0., g.lw)
+                    (0., g.lane_width)
                 } else {
                     (t / 2., t.max(12.))
                 }
             }
-            _ => (0., g.rad * 2. + 8.),
+            _ => (0., g.note_radius * 2. + 8.),
         }
     }
 
@@ -391,8 +395,8 @@ impl Core {
                 return Some(p.0.into());
             }
         }
-        if !is_part(&e.sel) && inside(&e.sel) {
-            return Some(e.sel.clone());
+        if !is_part(&e.selected) && inside(&e.selected) {
+            return Some(e.selected.clone());
         }
         for id in ["bottom", "left", "right"] {
             if (x - l.0).abs() > l.2 / 2. && inside(id) {
@@ -406,17 +410,17 @@ impl Core {
         let e = self.edit.as_ref().unwrap();
         let Some(d) = &e.drag else { return };
         let ((w, h), at, from, k) = (e.size, d.at, d.from, e.run.lanes.len());
-        let id = if in_lane(&e.sel) == 1 {
+        let id = if in_lane(&e.selected) == 1 {
             "lanes".to_string()
         } else {
-            e.sel.clone()
+            e.selected.clone()
         };
         let lanes = self.edit_box("lanes").unwrap();
         let lift = self
             .lift(&field::geo(
                 &self.cfg().look,
                 k,
-                self.ready.as_ref().map(|r| r.0.set.kind),
+                self.ready.as_ref().map(|r| r.0.setup.kind),
                 w,
                 h,
             ))
@@ -424,14 +428,14 @@ impl Core {
         let unit = self
             .ready
             .as_ref()
-            .map_or(1., |r| lanes.2 / k as f32 / (r.0.set.w + r.0.set.sp));
+            .map_or(1., |r| lanes.2 / k as f32 / (r.0.setup.column + r.0.setup.spacing));
         let u = &mut self.set().look;
         let x = if (x - w / 2.).abs() < 10. { w / 2. } else { x };
         if id == "lanes" {
             let half = lanes.2 / 2.;
             let to = x.min((w - half).max(w / 2.)).max(half.min(w / 2.));
             shift_lanes(u, to / w, w, h);
-            u.line = ((1. - (if u.up { h - y } else { y } + lift) / h) * 100.)
+            u.line = ((1. - (if u.upscroll { h - y } else { y } + lift) / h) * 100.)
                 .round()
                 .clamp(0., 60.)
         } else if let Some(p) = part(u, &id) {
@@ -440,7 +444,7 @@ impl Core {
         } else {
             let i = in_lane(&id);
             let z = if i > 0 { unit } else { h / 480. };
-            let up = if u.up { -1. } else { 1. };
+            let up = if u.upscroll { -1. } else { 1. };
             let g = u.groups.entry(id).or_default();
             if i == 0 {
                 g.dx = (from.0 + (x - at.0).round() / z).clamp(-900., 900.)
@@ -451,7 +455,7 @@ impl Core {
     }
 
     fn resize_sel(&mut self, up: bool) {
-        let sel = self.edit.as_ref().unwrap().sel.clone();
+        let sel = self.edit.as_ref().unwrap().selected.clone();
         if self.mods_down.1 {
             if let Some(p) = part(&mut self.set().look, &sel) {
                 let a = p.turn + if up { 5. } else { -5. };
@@ -476,9 +480,9 @@ impl Core {
             u.lane = go(u.lane, 20., 160.)
         } else if let Some(p) = part(u, &sel) {
             let r = PARTS.iter().find(|x| x.0 == sel).unwrap();
-            p.s = go(p.s, r.2, r.3)
+            p.size = go(p.size, r.2, r.3)
         } else if sel != "snd" {
-            let v = go(u.group(&sel).s, 20., 250.);
+            let v = go(u.group(&sel).size, 20., 250.);
             u.resize(&sel, v)
         }
         self.edit.as_mut().unwrap().wheel = Some(Instant::now())
@@ -524,12 +528,12 @@ impl Core {
                     run: &e.run,
                     look: &set.look,
                     skin: self.ready.as_ref().map(|x| &*x.0),
-                    even: set.even,
-                    fit: set.fit,
+                    even: set.even_holds,
+                    line_up: set.line_up,
                     speed: set.speed,
                     mine: set.mine,
                     hitboxes: set.boxes,
-                    art: self.art,
+                    note_shape: self.art,
                     keys: None,
                     mini: false,
                     edit: true,
@@ -543,7 +547,7 @@ impl Core {
         // the picked part gets an outline, and a line down the middle while it is centered
         let (sel, dragging, left) = {
             let e = self.edit.as_ref().unwrap();
-            (e.sel.clone(), e.drag.is_some(), e.left)
+            (e.selected.clone(), e.drag.is_some(), e.left)
         };
         let gone = if sel == "lanes" {
             false
@@ -617,8 +621,8 @@ impl Core {
                         let g = set.look.group(&id);
                         let (x, y) = (self.ui.x, self.ui.y);
                         let e = self.edit.as_mut().unwrap();
-                        if e.sel != id {
-                            e.sel = id;
+                        if e.selected != id {
+                            e.selected = id;
                             e.chosen.clear()
                         }
                         e.drag = Some(Drag {
@@ -796,9 +800,9 @@ impl Core {
         if u.skinned {
             l.extend(GROUPS)
         }
-        let sel = self.edit.as_ref().unwrap().sel.clone();
+        let sel = self.edit.as_ref().unwrap().selected.clone();
         if !l.iter().any(|x| x.0 == sel) {
-            self.edit.as_mut().unwrap().sel = "lanes".into()
+            self.edit.as_mut().unwrap().selected = "lanes".into()
         }
         for (i, (id, name)) in l.iter().enumerate() {
             let (bx, by) = (x + (i % 2) as f32 * (half + 8.), y + (i / 2) as f32 * 42.);
@@ -852,8 +856,8 @@ impl Core {
             );
             if hit {
                 let e = self.edit.as_mut().unwrap();
-                if e.sel != *id {
-                    e.sel = id.to_string();
+                if e.selected != *id {
+                    e.selected = id.to_string();
                     e.chosen.clear();
                     e.tint = None
                 }
@@ -880,14 +884,14 @@ impl Core {
                     if *id == "snd" {
                         self.redress()
                     }
-                    self.edit.as_mut().unwrap().sel = id.to_string();
+                    self.edit.as_mut().unwrap().selected = id.to_string();
                     self.keep_edit()
                 }
             }
         }
         y += l.len().div_ceil(2) as f32 * 42. + 12.;
         // the picked part
-        let sel = self.edit.as_ref().unwrap().sel.clone();
+        let sel = self.edit.as_ref().unwrap().selected.clone();
         let name = PARTS
             .iter()
             .find(|x| x.0 == sel)
@@ -1022,7 +1026,7 @@ impl Core {
                 y,
                 half,
                 42.,
-                if u.up { "Scroll down" } else { "Scroll up" },
+                if u.upscroll { "Scroll down" } else { "Scroll up" },
                 false,
             ) {
                 flip(&mut self.set().look)
@@ -1037,11 +1041,11 @@ impl Core {
                 y,
                 w,
                 "Size",
-                &format!("{:.0}", q.s),
-                q.s as f64,
+                &format!("{:.0}", q.size),
+                q.size as f64,
                 (r.2 as f64, r.3 as f64, 1.),
             ) {
-                part(&mut self.set().look, &sel).unwrap().s = n as f32
+                part(&mut self.set().look, &sel).unwrap().size = n as f32
             }
             y += 56.;
             if let Some(n) = self.ui.slider(
@@ -1076,8 +1080,8 @@ impl Core {
                     y,
                     w,
                     "Size",
-                    &format!("{:.0}%", g.s),
-                    g.s as f64,
+                    &format!("{:.0}%", g.size),
+                    g.size as f64,
                     (20., 250., 1.),
                 ) {
                     self.set().look.resize(&sel, n as f32)
@@ -1092,11 +1096,11 @@ impl Core {
                     y,
                     w,
                     "Height",
-                    &format!("{:.0}%", g.h),
-                    g.h as f64,
+                    &format!("{:.0}%", g.height),
+                    g.height as f64,
                     (40., 200., 1.),
                 ) {
-                    self.set().look.groups.entry(sel.clone()).or_default().h = n as f32
+                    self.set().look.groups.entry(sel.clone()).or_default().height = n as f32
                 }
                 y += 56.
             }
@@ -1331,7 +1335,7 @@ impl Core {
                     iw,
                     ih,
                     Put {
-                        uv: {
+                        texture_area: {
                             let (m, r) = ((v0 + v1) / 2., (v1 - v0) * cut / 2.);
                             [u0, m - r, u1, m + r]
                         },
@@ -1493,7 +1497,7 @@ impl Core {
             return;
         }
         let Some(s) = self.my_skin() else { return };
-        let sel = self.edit.as_ref().unwrap().sel.clone();
+        let sel = self.edit.as_ref().unwrap().selected.clone();
         let (l, cat) = jobs(&sel, 4);
         if l.is_empty() || cat == "sound" {
             return;
@@ -1525,11 +1529,11 @@ impl Core {
 
     fn edit_say(&mut self, t: String) {
         eprintln!("{t}");
-        self.say = t
+        self.message = t
     }
     pub(super) fn edit_script(&mut self, a: &str) {
         let e = self.edit.as_mut().unwrap();
-        e.sel = a.into();
+        e.selected = a.into();
         e.chosen.clear()
     }
     pub(super) fn edit_scroll(&mut self, v: f32) {
@@ -1562,5 +1566,5 @@ pub(super) fn flip(l: &mut Look) {
             q.y = 1. - q.y
         }
     }
-    l.up = !l.up
+    l.upscroll = !l.upscroll
 }

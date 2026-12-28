@@ -1,4 +1,5 @@
-//! Sound, and the clock everything else follows. The song is mixed right in the sound card's own callback, so what you hear and what you see come from one place.
+//! Sound, and the clock everything else follows. The song is mixed right in the sound card's own callback, so what
+//! you hear and what you see come from one place.
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use parking_lot::Mutex;
 use std::{
@@ -82,7 +83,8 @@ fn decode_opus(b: &[u8]) -> Result<Pcm, String> {
     Ok(Pcm { rate: 48000., data })
 }
 
-/// The song at another speed and its normal pitch. It is cut into short overlapping slices that are laid closer together or further apart; each is nudged a few ms to join smoothly.
+/// The song at another speed and its normal pitch. It is cut into short overlapping slices that are laid closer
+/// together or further apart; each is nudged a few ms to join smoothly.
 pub fn stretch(s: &Pcm, rate: f64) -> Pcm {
     let n = s.data.len() as i64;
     let h = (s.rate / 100.).round() as i64;
@@ -232,8 +234,8 @@ struct Mix {
     gain: f32,
     want: f32,
     step: f32,
-    vol: f32,
-    on: bool,
+    volume: f32,
+    playing: bool,
     serial: u64,
     anchor: Option<Anchor>,
     delay: f64,
@@ -244,13 +246,13 @@ struct Mix {
     sounds: Vec<Arc<Pcm>>,
     moved: bool,
     beat: Instant,
-    out: f64,
+    output_rate: f64,
     device: String,
 }
 
 pub struct Audio {
     mix: Arc<Mutex<Mix>>,
-    off: Option<f64>,
+    clock_offset: Option<f64>,
     seen: Option<Instant>,
     settle: Instant,
     zero: Instant,
@@ -300,7 +302,7 @@ fn open(mix: &Arc<Mutex<Mix>>) -> Option<Line> {
         let mut m = mix.lock();
         m.moved = true;
         m.beat = Instant::now();
-        m.out = rate
+        m.output_rate = rate
     }
     s.play().ok()?;
     Some(Line {
@@ -373,8 +375,8 @@ impl Audio {
             gain: 0.,
             want: 1.,
             step: 0.0002,
-            vol,
-            on: false,
+            volume: vol,
+            playing: false,
             serial: 0,
             anchor: None,
             delay: 0.,
@@ -400,7 +402,7 @@ impl Audio {
                 .collect(),
             moved: false,
             beat: now,
-            out: 48000.,
+            output_rate: 48000.,
             device: String::new(),
         }));
         let (tx, rx) = std::sync::mpsc::channel();
@@ -409,7 +411,7 @@ impl Audio {
         let _ = rx.recv_timeout(Duration::from_secs(5));
         Audio {
             mix,
-            off: None,
+            clock_offset: None,
             seen: None,
             settle: now,
             zero: now,
@@ -420,11 +422,11 @@ impl Audio {
     /// The output in use and its sample rate, for the readout.
     pub fn device(&self) -> (String, u32) {
         let m = self.mix.lock();
-        (m.device.clone(), m.out as u32)
+        (m.device.clone(), m.output_rate as u32)
     }
 
     pub fn volume(&self, v: f32) {
-        self.mix.lock().vol = v
+        self.mix.lock().volume = v
     }
 
     /// Starts at a spot in the song. A negative spot is quiet lead-in, and nothing is heard before `quiet`.
@@ -434,28 +436,28 @@ impl Audio {
         m.pos = at * song.rate;
         m.song = Some(song);
         m.speed = speed;
-        m.on = true;
+        m.playing = true;
         m.serial += 1;
         m.anchor = None;
         m.gain = if fade > 0. { 0. } else { 1. };
         m.want = 1.;
         m.extra.clear();
         m.moved = false;
-        m.step = 1. / (fade.max(0.005) * m.out as f32);
+        m.step = 1. / (fade.max(0.005) * m.output_rate as f32);
         self.serial = m.serial;
         drop(m);
-        self.off = None;
+        self.clock_offset = None;
         self.settle = Instant::now() + Duration::from_millis(1500)
     }
 
     pub fn stop(&mut self) {
         let mut m = self.mix.lock();
-        m.on = false;
+        m.playing = false;
         m.anchor = None;
         m.clicks.clear();
         m.extra.clear();
         drop(m);
-        self.off = None
+        self.clock_offset = None
     }
 
     /// Moments in the song that should click, for the song editor. They land on the exact sample.
@@ -474,7 +476,7 @@ impl Audio {
     }
 
     pub fn playing(&self) -> bool {
-        self.mix.lock().on
+        self.mix.lock().playing
     }
 
     /// Sound delay and block size, for the readout.
@@ -492,7 +494,7 @@ impl Audio {
         }
         let o = a.heard.duration_since(self.zero).as_secs_f64() - a.pos / a.speed;
         self.seen = Some(a.heard);
-        self.off = Some(match self.off {
+        self.clock_offset = Some(match self.clock_offset {
             Some(x) if (o - x).abs() < 0.04 => x + (o - x) * if Instant::now() < self.settle { 0.08 } else { 0.01 },
             _ => o,
         })
@@ -500,7 +502,7 @@ impl Audio {
 
     /// Where the song is, as heard, at a given moment.
     pub fn at(&self, t: Instant, speed: f64) -> Option<f64> {
-        self.off
+        self.clock_offset
             .map(|o| (t.saturating_duration_since(self.zero).as_secs_f64() - o) * speed)
     }
 }
@@ -512,7 +514,7 @@ fn fill(mix: &Mutex<Mix>, out: &mut [f32], ch: usize, rate: f64, now: Instant, w
     m.block = frames;
     m.beat = now;
     out.fill(0.);
-    if !m.on {
+    if !m.playing {
         return;
     }
     let Some(song) = m.song.clone() else { return };
@@ -529,7 +531,7 @@ fn fill(mix: &Mutex<Mix>, out: &mut [f32], ch: usize, rate: f64, now: Instant, w
         speed: m.speed,
         serial: m.serial,
     });
-    let (step, n, vol) = (song.rate / rate * m.speed, song.data.len(), m.vol * m.vol);
+    let (step, n, vol) = (song.rate / rate * m.speed, song.data.len(), m.volume * m.volume);
     if !m.clicks.is_empty() {
         let (a, b) = (m.pos, m.pos + step * frames as f64);
         let l: Vec<(f64, u8)> = {
@@ -620,8 +622,8 @@ mod tests {
                 gain: 1.,
                 want: 1.,
                 step: 1.,
-                vol: 1.,
-                on: true,
+                volume: 1.,
+                playing: true,
                 serial: 1,
                 anchor: None,
                 delay: 0.,
@@ -632,7 +634,7 @@ mod tests {
                 sounds: vec![],
                 moved: false,
                 beat: Instant::now(),
-                out: 48000.,
+                output_rate: 48000.,
                 device: String::new(),
             });
             let mut all = vec![];
@@ -684,8 +686,8 @@ mod tests {
                 gain: 1.,
                 want: 1.,
                 step: 1.,
-                vol: 1.,
-                on: true,
+                volume: 1.,
+                playing: true,
                 serial: 1,
                 anchor: None,
                 delay: 0.,
@@ -696,7 +698,7 @@ mod tests {
                 sounds: vec![],
                 moved: false,
                 beat: t,
-                out: 48000.,
+                output_rate: 48000.,
                 device: String::new(),
             });
             let mut b = vec![0f32; 960];

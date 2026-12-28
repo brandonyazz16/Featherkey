@@ -1,4 +1,5 @@
-//! One attempt at one chart: judging, holds, health and mods. No drawing and no sound in here, so it can be tested on its own.
+//! One attempt at one chart: judging, holds, health and mods. No drawing and no sound in here, so it can be tested
+//! on its own.
 use crate::chart::{beat_at, seg_at, Chart, Song, Tempo};
 
 pub const NAMES: [&str; 6] = ["Marvelous", "Perfect", "Great", "Good", "Bad", "Miss"];
@@ -119,19 +120,19 @@ pub enum State {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Live {
-    pub t: f64,
+    pub time: f64,
     pub end: f64,
     pub state: State,
     pub life: f64,
-    pub row: u8,
-    pub p: f64,
-    pub pe: f64,
+    pub snap: u8,
+    pub place: f64,
+    pub place_end: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Mine {
-    pub t: f64,
-    pub p: f64,
+    pub time: f64,
+    pub place: f64,
     pub done: bool,
 }
 
@@ -146,8 +147,8 @@ pub struct Extras {
 /// Distance travelled at any time, when the scroll speed changes.
 #[derive(Clone)]
 pub struct Travel {
-    l: Vec<(f64, f64)>,
-    p: Vec<f64>,
+    changes: Vec<(f64, f64)>,
+    places: Vec<f64>,
 }
 
 impl Travel {
@@ -156,12 +157,12 @@ impl Travel {
         for i in 1..l.len() {
             p.push(p[i - 1] + (l[i].0 - l[i - 1].0) * l[i - 1].1)
         }
-        Travel { l, p }
+        Travel { changes: l, places: p }
     }
 
     pub fn at(&self, t: f64) -> f64 {
-        let i = self.l.partition_point(|x| x.0 <= t).saturating_sub(1);
-        self.l[0].0 + self.p[i] + (t - self.l[i].0) * self.l[i].1
+        let i = self.changes.partition_point(|x| x.0 <= t).saturating_sub(1);
+        self.changes[0].0 + self.places[i] + (t - self.changes[i].0) * self.changes[i].1
     }
 }
 
@@ -179,7 +180,7 @@ fn erf(x: f64) -> f64 {
 }
 
 pub struct Windows {
-    pub win: [f64; 5],
+    pub limits: [f64; 5],
     scale: f64,
 }
 
@@ -187,37 +188,37 @@ impl Windows {
     pub fn new(judge: usize) -> Self {
         let s = SCALE[judge.clamp(1, 9)];
         Windows {
-            win: [0.0225 * s, 0.045 * s, 0.09 * s, 0.135 * s, 0.18 * s.max(1.)],
+            limits: [0.0225 * s, 0.045 * s, 0.09 * s, 0.135 * s, 0.18 * s.max(1.)],
             scale: s,
         }
     }
 
     /// Every millisecond counts: 2 is perfect, -5.5 is a miss.
-    pub fn points(&self, sec: f64) -> f64 {
-        let (ms, s) = (sec.abs() * 1000., self.scale);
-        let (zero, dev, max) = (65. * s.powf(0.75), 22.7 * s.powf(0.75), 180. * s);
-        if ms <= 5. * s {
+    pub fn points(&self, seconds: f64) -> f64 {
+        let (offset_ms, scale) = (seconds.abs() * 1000., self.scale);
+        let (zero, spread, max) = (65. * scale.powf(0.75), 22.7 * scale.powf(0.75), 180. * scale);
+        if offset_ms <= 5. * scale {
             2.
-        } else if ms <= zero {
-            2. * erf((zero - ms) / dev)
-        } else if ms <= max {
-            -5.5 * (ms - zero) / (max - zero)
+        } else if offset_ms <= zero {
+            2. * erf((zero - offset_ms) / spread)
+        } else if offset_ms <= max {
+            -5.5 * (offset_ms - zero) / (max - zero)
         } else {
             -5.5
         }
     }
 
-    fn grade(&self, d: f64) -> usize {
-        let mut j = 0;
-        while j < 4 && d.abs() > self.win[j] {
-            j += 1
+    fn grade(&self, offset: f64) -> usize {
+        let mut judgment = 0;
+        while judgment < 4 && offset.abs() > self.limits[judgment] {
+            judgment += 1
         }
-        j
+        judgment
     }
 }
 
 /// osu!mania's accuracy (ScoreV1): 300, 200, 100, 50 or nothing for each note, from the chart's overall difficulty.
-fn osu_win(od: f64) -> [f64; 5] {
+fn osu_windows(od: f64) -> [f64; 5] {
     [
         16.,
         (64. - 3. * od).floor(),
@@ -227,15 +228,15 @@ fn osu_win(od: f64) -> [f64; 5] {
     ]
 }
 
-pub fn osu_note(d: f64, od: f64) -> f64 {
-    let (e, w) = ((d.abs() * 1000.).round(), osu_win(od));
-    if e <= w[1].max(w[0]) {
+pub fn osu_note(offset: f64, od: f64) -> f64 {
+    let (error_ms, windows) = ((offset.abs() * 1000.).round(), osu_windows(od));
+    if error_ms <= windows[1].max(windows[0]) {
         300.
-    } else if e <= w[2] {
+    } else if error_ms <= windows[2] {
         200.
-    } else if e <= w[3] {
+    } else if error_ms <= windows[3] {
         100.
-    } else if e <= w[4] && d < 0. {
+    } else if error_ms <= windows[4] && offset < 0. {
         50.
     } else {
         0.
@@ -244,16 +245,22 @@ pub fn osu_note(d: f64, od: f64) -> f64 {
 
 /// A hold in osu! gets one judgement, from the press and the release together.
 pub fn osu_hold(head: f64, tail: f64, od: f64) -> f64 {
-    let (h, t, w) = ((head.abs() * 1000.).round(), (tail.abs() * 1000.).round(), osu_win(od));
-    if tail < 0. && t > w[4] {
+    let (head_ms, tail_ms, windows) = (
+        (head.abs() * 1000.).round(),
+        (tail.abs() * 1000.).round(),
+        osu_windows(od),
+    );
+    if tail < 0. && tail_ms > windows[4] {
         return 0.;
     }
-    let both = h + t;
-    if (h <= w[0] * 1.2 && both <= w[0] * 2.4) || (h <= w[1] * 1.1 && both <= w[1] * 2.2) {
+    let both = head_ms + tail_ms;
+    if (head_ms <= windows[0] * 1.2 && both <= windows[0] * 2.4)
+        || (head_ms <= windows[1] * 1.1 && both <= windows[1] * 2.2)
+    {
         300.
-    } else if h <= w[2] && both <= w[2] * 2. {
+    } else if head_ms <= windows[2] && both <= windows[2] * 2. {
         200.
-    } else if h <= w[3] && both <= w[3] * 2. {
+    } else if head_ms <= windows[3] && both <= windows[3] * 2. {
         100.
     } else {
         50.
@@ -276,35 +283,53 @@ pub fn osu_grade(p: f64) -> &'static str {
     }
 }
 
+/// One attempt at a chart, from the first note to the last.
 pub struct Run {
+    /// Show osu! accuracy instead of Etterna's.
     pub osu_on: bool,
+    /// Overall difficulty, only for osu! accuracy.
     pub od: f64,
     osu_pts: f64,
     osu_n: u32,
-    grip: Vec<f64>, // osu!'s own count. grip: the head of the hold in each lane
+    /// How the start of the hold in each lane was hit, for osu! accuracy.
+    grip: Vec<f64>,
+    /// Every note, one list per lane, in order.
     pub lanes: Vec<Vec<Live>>,
+    /// The first note in each lane that still matters.
     pub head: Vec<usize>,
+    /// Which keys are held.
     pub down: Vec<bool>,
-    up: Vec<f64>,
-    pub w: Windows,
+    auto_release_at: Vec<f64>,
+    pub windows: Windows,
     pub mods: Mods,
     pub auto: bool,
-    pub rel: bool,
+    /// Whether letting go of a hold is judged too.
+    pub timed_releases: bool,
+    /// Song speed. Judging always uses real time.
     pub rate: f64,
+    /// 1 is the loosest, 4 is standard, 9 is the strictest.
     pub judge: usize,
+    /// How many of each judgment, from Marvelous to Miss.
     pub counts: [u32; 6],
-    pub pts: f64,
+    /// Wife3 points. Two per note is perfect.
+    pub points: f64,
     pub judged: u32,
     pub combo: u32,
-    pub max: u32,
+    pub best_combo: u32,
+    /// Holds that were let go too early.
     pub drops: u32,
-    pub hp: f64,
+    pub health: f64,
+    /// When the run was failed, if it was.
     pub failed: Option<f64>,
+    /// When every note was judged and how far off it was. None is a miss.
     pub hits: Vec<(f64, Option<f64>)>,
+    /// The same for hold ends, with timed releases on.
     pub tails: Vec<(f64, Option<f64>)>,
     pub errs: Vec<(f64, f64)>,
+    /// The newest judgment.
     pub last: Option<usize>,
     pub last_at: f64,
+    /// Where the song is, in seconds.
     pub now: f64,
     pub end: f64,
     pub start: f64,
@@ -314,8 +339,8 @@ pub struct Run {
     pub noise: u8,
     pub travel: Option<Travel>,
     pub mines: Vec<Vec<Mine>>,
-    pub mh: Vec<usize>,
-    pub boom: u32, // what skins light up and play for a hit. noise: 1 hit, 2 combo break
+    pub next_mine: Vec<usize>,
+    pub mines_hit: u32, // what skins light up and play for a hit. noise: 1 hit, 2 combo break
 }
 
 /// Small and fast random numbers, only for shuffling lanes.
@@ -363,13 +388,13 @@ impl Run {
         let mut lanes: Vec<Vec<Live>> = vec![vec![]; k];
         for n in &chart.notes {
             lanes[to[n.lane]].push(Live {
-                t: n.t,
+                time: n.time,
                 end: if mods.noholds { 0. } else { n.end },
                 state: State::Waiting,
                 life: 1.,
-                row: crate::skin::snap_row(beat_at(bl, n.t)),
-                p: 0.,
-                pe: 0.,
+                snap: crate::skin::snap_row(beat_at(bl, n.time)),
+                place: 0.,
+                place_end: 0.,
             })
         }
         let mut mines: Vec<Vec<Mine>> = vec![vec![]; k];
@@ -377,8 +402,8 @@ impl Run {
             for (t, c) in &extra.mines {
                 if *c < k {
                     mines[to[*c]].push(Mine {
-                        t: *t,
-                        p: far(*t),
+                        time: *t,
+                        place: far(*t),
                         done: false,
                     })
                 }
@@ -388,10 +413,10 @@ impl Run {
             let bl = song.tempo_of(chart);
             for l in &mut lanes {
                 for i in 0..l.len().saturating_sub(1) {
-                    let x = l[i + 1].t;
+                    let x = l[i + 1].time;
                     if l[i].end == 0. {
                         let e = x - (15. / bl[seg_at(bl, x)].bpm).max(0.05);
-                        if e - l[i].t >= 0.06 {
+                        if e - l[i].time >= 0.06 {
                             l[i].end = e
                         }
                     }
@@ -399,11 +424,11 @@ impl Run {
             }
         }
         for n in lanes.iter_mut().flatten() {
-            n.p = far(n.t);
-            n.pe = if n.end > 0. { far(n.end) } else { 0. }
+            n.place = far(n.time);
+            n.place_end = if n.end > 0. { far(n.end) } else { 0. }
         }
-        let end = lanes.iter().flatten().fold(0f64, |a, n| a.max(n.t).max(n.end));
-        let start = lanes.iter().flatten().fold(f64::MAX, |a, n| a.min(n.t));
+        let end = lanes.iter().flatten().fold(0f64, |a, n| a.max(n.time).max(n.end));
+        let start = lanes.iter().flatten().fold(f64::MAX, |a, n| a.min(n.time));
         Run {
             osu_on: false,
             od: extra.od.unwrap_or(8.),
@@ -412,21 +437,21 @@ impl Run {
             grip: vec![0.; k],
             head: vec![0; k],
             down: vec![false; k],
-            up: vec![-9.; k],
+            auto_release_at: vec![-9.; k],
             lanes,
-            w: Windows::new(judge),
+            windows: Windows::new(judge),
             mods,
             auto,
-            rel,
+            timed_releases: rel,
             rate,
             judge,
             counts: [0; 6],
-            pts: 0.,
+            points: 0.,
             judged: 0,
             combo: 0,
-            max: 0,
+            best_combo: 0,
             drops: 0,
-            hp: 1.,
+            health: 1.,
             failed: None,
             hits: vec![],
             tails: vec![],
@@ -442,8 +467,8 @@ impl Run {
             noise: 0,
             travel,
             mines,
-            mh: vec![0; k],
-            boom: 0,
+            next_mine: vec![0; k],
+            mines_hit: 0,
         }
     }
 
@@ -473,16 +498,16 @@ impl Run {
         if self.judged == 0 {
             100.
         } else {
-            (self.pts / (self.judged as f64 * 2.) * 100.).max(0.)
+            (self.points / (self.judged as f64 * 2.) * 100.).max(0.)
         }
     }
 
-    fn hurt(&mut self, by: f64, slip: bool) {
+    fn hurt(&mut self, amount: f64, slip: bool) {
         if self.auto {
             return;
         }
-        self.hp = (self.hp - by).clamp(0., 1.);
-        if ((self.mods.health && self.hp <= 0.) || (slip && (self.mods.sudden || self.mods.perfect)))
+        self.health = (self.health - amount).clamp(0., 1.);
+        if ((self.mods.health && self.health <= 0.) || (slip && (self.mods.sudden || self.mods.perfect)))
             && self.failed.is_none()
         {
             self.failed = Some(self.now)
@@ -497,8 +522,8 @@ impl Run {
     /// Etterna's price for a mine.
     fn boom(&mut self, c: usize, i: usize) {
         self.mines[c][i].done = true;
-        self.boom += 1;
-        self.pts -= 7.;
+        self.mines_hit += 1;
+        self.points -= 7.;
         self.combo = 0;
         self.noise |= 2;
         self.hurt(0.16, true)
@@ -506,206 +531,221 @@ impl Run {
 
     fn drop_hold(&mut self) {
         self.drops += 1;
-        if !self.rel {
+        if !self.timed_releases {
             self.hurt(0.08, true)
         }
     }
 
-    fn score(&mut self, j: usize, d: f64, now: f64, tail: bool) {
+    fn score(&mut self, judgment: usize, offset: f64, now: f64, tail: bool) {
         self.hurt(
-            [-0.008, -0.008, -0.004, 0., 0.04, 0.08][j],
-            j == 5 || (self.mods.perfect && j > 1),
+            [-0.008, -0.008, -0.004, 0., 0.04, 0.08][judgment],
+            judgment == 5 || (self.mods.perfect && judgment > 1),
         );
-        self.counts[j] += 1;
+        self.counts[judgment] += 1;
         self.judged += 1;
-        self.pts += if j == 5 { -5.5 } else { self.w.points(d) };
-        self.last = Some(j);
+        self.points += if judgment == 5 {
+            -5.5
+        } else {
+            self.windows.points(offset)
+        };
+        self.last = Some(judgment);
         self.last_at = now;
-        if j < 3 {
+        if judgment < 3 {
             self.combo += 1;
-            self.max = self.max.max(self.combo)
+            self.best_combo = self.best_combo.max(self.combo)
         } else {
             if self.combo >= 20 {
                 self.noise |= 2
             }
             self.combo = 0
         }
-        let e = (now, if j == 5 { None } else { Some(d) });
+        let entry = (now, if judgment == 5 { None } else { Some(offset) });
         if tail {
-            self.tails.push(e)
+            self.tails.push(entry)
         } else {
-            self.hits.push(e)
+            self.hits.push(entry)
         }
-        if j < 5 {
-            self.errs.push((d, now));
+        if judgment < 5 {
+            self.errs.push((offset, now));
             if self.errs.len() > 20 {
                 self.errs.remove(0);
             }
         }
     }
 
-    pub fn press(&mut self, c: usize, now: f64) {
-        if self.down[c] {
+    pub fn press(&mut self, column: usize, now: f64) {
+        if self.down[column] {
             return;
         }
-        self.down[c] = true;
-        let (mut best, mut bd) = (None, self.w.win[4]);
-        for i in self.head[c]..self.lanes[c].len() {
-            let n = self.lanes[c][i];
-            if n.state == State::Holding {
+        self.down[column] = true;
+        let (mut best, mut best_offset) = (None, self.windows.limits[4]);
+        for index in self.head[column]..self.lanes[column].len() {
+            let note = self.lanes[column][index];
+            if note.state == State::Holding {
                 return;
             }
-            if n.state != State::Waiting {
+            if note.state != State::Waiting {
                 continue;
             } // regrabbing a hold never eats the next note
-            if (n.t - now) / self.rate > self.w.win[4] {
+            if (note.time - now) / self.rate > self.windows.limits[4] {
                 break;
             }
-            let d = (now - n.t).abs() / self.rate;
-            if d <= bd {
-                bd = d;
-                best = Some(i)
+            let offset = (now - note.time).abs() / self.rate;
+            if offset <= best_offset {
+                best_offset = offset;
+                best = Some(index)
             }
         }
         if self.mods.mines {
-            if let Some(i) = (self.mh[c]..(self.mh[c] + 3).min(self.mines[c].len()))
-                .find(|&i| !self.mines[c][i].done && (now - self.mines[c][i].t).abs() / self.rate <= 0.075)
+            if let Some(index) = (self.next_mine[column]..(self.next_mine[column] + 3).min(self.mines[column].len()))
+                .find(|&index| {
+                    !self.mines[column][index].done && (now - self.mines[column][index].time).abs() / self.rate <= 0.075
+                })
             {
-                if best.is_none() || (now - self.mines[c][i].t).abs() / self.rate < bd {
-                    return self.boom(c, i);
+                if best.is_none() || (now - self.mines[column][index].time).abs() / self.rate < best_offset {
+                    return self.boom(column, index);
                 }
             }
         }
-        let Some(i) = best else { return };
-        let d = (now - self.lanes[c][i].t) / self.rate;
-        let j = self.w.grade(d);
-        self.score(j, d, now, false);
-        if self.rel && self.lanes[c][i].end > 0. {
-            self.grip[c] = d
+        let Some(index) = best else { return };
+        let offset = (now - self.lanes[column][index].time) / self.rate;
+        let judgment = self.windows.grade(offset);
+        self.score(judgment, offset, now, false);
+        if self.timed_releases && self.lanes[column][index].end > 0. {
+            self.grip[column] = offset
         } else {
-            let v = osu_note(d, self.od);
-            self.osu_add(v);
-            self.grip[c] = v
+            let value = osu_note(offset, self.od);
+            self.osu_add(value);
+            self.grip[column] = value
         }
-        let n = &mut self.lanes[c][i];
-        n.state = if n.end > 0. { State::Holding } else { State::Done };
-        n.life = 1.;
-        self.hold_fx[c] = n.end > 0.;
-        self.hit_at[c] = now;
+        let note = &mut self.lanes[column][index];
+        note.state = if note.end > 0. { State::Holding } else { State::Done };
+        note.life = 1.;
+        self.hold_fx[column] = note.end > 0.;
+        self.hit_at[column] = now;
         self.noise |= 1;
     }
 
     /// With timed releases on, letting go is judged like a hit, with windows half as big again.
-    pub fn release(&mut self, c: usize, now: f64) {
-        self.down[c] = false;
-        if !self.rel {
+    pub fn release(&mut self, column: usize, now: f64) {
+        self.down[column] = false;
+        if !self.timed_releases {
             return;
         }
-        if let Some(i) = (self.head[c]..self.lanes[c].len()).find(|&i| self.lanes[c][i].state == State::Holding) {
-            let d = (now - self.lanes[c][i].end) / self.rate / 1.5;
-            self.let_go(c, i, d, now)
+        if let Some(index) = (self.head[column]..self.lanes[column].len())
+            .find(|&index| self.lanes[column][index].state == State::Holding)
+        {
+            let offset = (now - self.lanes[column][index].end) / self.rate / 1.5;
+            self.let_go(column, index, offset, now)
         }
     }
 
-    fn let_go(&mut self, c: usize, i: usize, d: f64, now: f64) {
-        self.hold_fx[c] = false;
-        if d < -self.w.win[4] {
-            self.lanes[c][i].state = State::Dropped;
+    fn let_go(&mut self, column: usize, index: usize, offset: f64, now: f64) {
+        self.hold_fx[column] = false;
+        if offset < -self.windows.limits[4] {
+            self.lanes[column][index].state = State::Dropped;
             self.drop_hold();
             self.score(5, 0., now, true);
             self.osu_add(0.);
             return;
         }
-        let j = self.w.grade(d);
-        self.lanes[c][i].state = State::Done;
-        self.score(j, d, now, true);
-        let v = osu_hold(self.grip[c], d * 1.5, self.od);
-        self.osu_add(v)
+        let judgment = self.windows.grade(offset);
+        self.lanes[column][index].state = State::Done;
+        self.score(judgment, offset, now, true);
+        let value = osu_hold(self.grip[column], offset * 1.5, self.od);
+        self.osu_add(value)
     }
 
     pub fn update(&mut self, now: f64) {
-        let dt = (now - self.now).max(0.) / self.rate;
+        let passed = (now - self.now).max(0.) / self.rate;
         self.now = now;
-        for c in 0..self.lanes.len() {
-            while let Some(m) = self.mines[c].get(self.mh[c]).copied().filter(|m| m.t <= now) {
-                if !m.done && self.down[c] && !self.auto && now - m.t < 0.1 * self.rate {
-                    self.boom(c, self.mh[c])
+        for column in 0..self.lanes.len() {
+            while let Some(mine) = self.mines[column]
+                .get(self.next_mine[column])
+                .copied()
+                .filter(|mine| mine.time <= now)
+            {
+                if !mine.done && self.down[column] && !self.auto && now - mine.time < 0.1 * self.rate {
+                    self.boom(column, self.next_mine[column])
                 }
-                self.mh[c] += 1
+                self.next_mine[column] += 1
             }
             if self.auto {
                 let mut hold = false;
-                let mut i = self.head[c];
-                while i < self.lanes[c].len() && self.lanes[c][i].t <= now {
-                    let t = self.lanes[c][i].t;
-                    if self.lanes[c][i].state == State::Waiting {
-                        self.down[c] = false;
-                        self.press(c, t);
-                        self.up[c] = t + 0.07
+                let mut index = self.head[column];
+                while index < self.lanes[column].len() && self.lanes[column][index].time <= now {
+                    let t = self.lanes[column][index].time;
+                    if self.lanes[column][index].state == State::Waiting {
+                        self.down[column] = false;
+                        self.press(column, t);
+                        self.auto_release_at[column] = t + 0.07
                     }
-                    if self.lanes[c][i].state == State::Holding {
+                    if self.lanes[column][index].state == State::Holding {
                         hold = true
                     }
-                    i += 1
+                    index += 1
                 }
-                self.down[c] = hold || now < self.up[c];
+                self.down[column] = hold || now < self.auto_release_at[column];
             }
-            for i in self.head[c]..self.lanes[c].len() {
-                let n = self.lanes[c][i];
-                if n.t > now {
+            for index in self.head[column]..self.lanes[column].len() {
+                let note = self.lanes[column][index];
+                if note.time > now {
                     break;
                 }
-                if n.state == State::Waiting && (now - n.t) / self.rate > self.w.win[4] {
-                    self.lanes[c][i].state = State::Missed;
+                if note.state == State::Waiting && (now - note.time) / self.rate > self.windows.limits[4] {
+                    self.lanes[column][index].state = State::Missed;
                     self.score(5, 0., now, false);
                     self.osu_add(0.);
-                    if n.end > 0. {
+                    if note.end > 0. {
                         self.drop_hold();
-                        if self.rel {
+                        if self.timed_releases {
                             self.score(5, 0., now, true)
                         } else {
-                            self.pts -= 4.5
+                            self.points -= 4.5
                         }
                     }
                 }
-                if self.lanes[c][i].state == State::Holding {
-                    if now >= n.end && (!self.rel || self.auto) {
-                        if self.rel {
-                            self.let_go(c, i, 0., now)
+                if self.lanes[column][index].state == State::Holding {
+                    if now >= note.end && (!self.timed_releases || self.auto) {
+                        if self.timed_releases {
+                            self.let_go(column, index, 0., now)
                         } else {
-                            self.lanes[c][i].state = State::Done;
-                            self.hold_fx[c] = false
+                            self.lanes[column][index].state = State::Done;
+                            self.hold_fx[column] = false
                         }
-                    } else if self.rel && self.down[c] && (now - n.end) / self.rate / 1.5 > self.w.win[4] {
-                        let w = self.w.win[4];
-                        self.let_go(c, i, w, now)
+                    } else if self.timed_releases
+                        && self.down[column]
+                        && (now - note.end) / self.rate / 1.5 > self.windows.limits[4]
+                    {
+                        let window = self.windows.limits[4];
+                        self.let_go(column, index, window, now)
                     }
                     // held on far too long
-                    else if self.down[c] {
-                        self.lanes[c][i].life = 1.
+                    else if self.down[column] {
+                        self.lanes[column][index].life = 1.
                     } else {
-                        self.lanes[c][i].life -= dt / 0.25;
-                        if self.lanes[c][i].life <= 0. {
-                            self.lanes[c][i].state = State::Dropped;
-                            self.hold_fx[c] = false;
+                        self.lanes[column][index].life -= passed / 0.25;
+                        if self.lanes[column][index].life <= 0. {
+                            self.lanes[column][index].state = State::Dropped;
+                            self.hold_fx[column] = false;
                             self.drop_hold();
-                            if self.rel {
+                            if self.timed_releases {
                                 self.score(5, 0., now, true);
                                 self.osu_add(0.)
                             } else {
-                                self.pts -= 4.5;
+                                self.points -= 4.5;
                                 self.combo = 0;
-                                self.osu_pts -= self.grip[c]
+                                self.osu_pts -= self.grip[column]
                             }
                         }
                     } // a quarter second to grab it again
                 }
             }
-            while let Some(n) = self.lanes[c].get(self.head[c]) {
-                if n.state == State::Done
-                    || (matches!(n.state, State::Missed | State::Dropped) && now > n.t.max(n.end) + 0.6)
+            while let Some(note) = self.lanes[column].get(self.head[column]) {
+                if note.state == State::Done
+                    || (matches!(note.state, State::Missed | State::Dropped) && now > note.time.max(note.end) + 0.6)
                 {
-                    self.head[c] += 1
+                    self.head[column] += 1
                 } else {
                     break;
                 }
@@ -722,16 +762,16 @@ impl Run {
             }
         }
         self.head.fill(0);
-        self.mh.fill(0);
+        self.next_mine.fill(0);
         for m in self.mines.iter_mut().flatten() {
             m.done = false
         }
         self.down.fill(false);
-        self.up.fill(-9.);
+        self.auto_release_at.fill(-9.);
         self.hit_at.fill(-9.);
         self.hold_fx.fill(false);
         self.counts = [0; 6];
-        self.pts = 0.;
+        self.points = 0.;
         self.osu_pts = 0.;
         self.osu_n = 0;
         self.judged = 0;
@@ -748,7 +788,7 @@ impl Run {
     pub fn skip_to(&mut self, now: f64) {
         for l in &mut self.lanes {
             for n in l {
-                if n.t.max(n.end) < now {
+                if n.time.max(n.end) < now {
                     n.state = State::Done
                 }
             }

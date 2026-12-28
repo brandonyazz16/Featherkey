@@ -12,13 +12,13 @@ fn reads_the_sites_backup() {
     println!("again: {}", s.load_backup(p.as_ref(), &mut |_| {}).unwrap());
     let s = featherkey::store::Store::open();
     assert_eq!(s.songs.len(), 40);
-    assert_eq!(s.set.speed, 31.);
-    assert!(s.set.mods.mirror);
+    assert_eq!(s.settings.speed, 31.);
+    assert!(s.settings.mods.mirror);
     let mut bad = 0;
     for x in &s.songs {
         let a = featherkey::audio::decode(s.audio(x).unwrap()).map(|a| a.seconds());
         if a.as_ref()
-            .map_or(true, |a| *a + 0.5 < x.charts[0].notes.last().unwrap().t)
+            .map_or(true, |a| *a + 0.5 < x.charts[0].notes.last().unwrap().time)
         {
             bad += 1;
             println!("{} {:?}", x.title, a)

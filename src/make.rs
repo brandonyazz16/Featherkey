@@ -56,7 +56,8 @@ impl Core {
             || (self.popup == Popup::Settings && self.skin_typing)
     }
 
-    /// A searchable list of skins in its own scrolling box. Gives back the one you clicked. With `marks` it shows which ones are ticked.
+    /// A searchable list of skins in its own scrolling box. Gives back the one you clicked. With `marks` it shows
+    /// which ones are ticked.
     pub(super) fn skin_list(
         &mut self,
         p: &mut Pen,
@@ -223,7 +224,7 @@ impl Core {
                     self.peek_at(id, clear.0, clear.1)
                 }
                 if self.ui.rclick && !id.is_empty() {
-                    self.ctx = Some((Ctx::Skin(id.clone()), self.ui.x, self.ui.y))
+                    self.context_menu = Some((Ctx::Skin(id.clone()), self.ui.x, self.ui.y))
                 }
             }
             if over && self.ui.click(bx, by, bw, 38.) {
@@ -490,7 +491,7 @@ impl Core {
         let (top, bot) = (y + 74., y + h - 76.);
         let k = {
             let st = self.st();
-            st.songs[self.song].charts[st.set.pick].keys
+            st.songs[self.song].charts[st.settings.pick].keys
         };
         let pw = 226f32.min(iw * 0.27);
         let vw = 270f32.min(iw * 0.3);
@@ -563,7 +564,7 @@ impl Core {
                 self.make.job,
                 self.forge_pick(),
                 self.st().dir.join("making").join("look"),
-                self.cfg().fit,
+                self.cfg().line_up,
                 self.news.0.clone(),
             );
             std::thread::spawn(move || {
@@ -594,7 +595,7 @@ impl Core {
             let t = r.2.elapsed().as_secs_f64() - 0.4;
             r.1.update(t)
         }
-        if let Some((r, _, look)) = self.make.shown.as_ref().filter(|s| s.0.k == k) {
+        if let Some((r, _, look)) = self.make.shown.as_ref().filter(|s| s.0.key_count == k) {
             let mut look = look.clone();
             look.x = 0.5;
             for q in [&mut look.combo, &mut look.judge] {
@@ -620,12 +621,12 @@ impl Core {
                     run: &self.make.run.as_ref().unwrap().1,
                     look: &look,
                     skin: Some(r),
-                    even: set.even,
-                    fit: set.fit,
+                    even: set.even_holds,
+                    line_up: set.line_up,
                     speed: set.speed,
                     mine: set.mine,
                     hitboxes: false,
-                    art: self.art,
+                    note_shape: self.art,
                     keys: None,
                     mini: false,
                     edit: true,
@@ -697,7 +698,7 @@ impl Core {
         let (d, pick, line, tx) = (
             self.st().skin_dir(&id),
             self.forge_pick(),
-            self.cfg().fit,
+            self.cfg().line_up,
             self.news.0.clone(),
         );
         if pick.is_empty() {
@@ -719,7 +720,7 @@ impl Core {
             Ok((id, name)) => {
                 if let Some(st) = &mut self.store {
                     st.load_skins();
-                    st.set.skin = id
+                    st.settings.skin = id
                 }
                 self.make.name.clear();
                 self.save();
@@ -802,7 +803,7 @@ impl Core {
     }
     pub(super) fn delete_chart(&mut self, i: usize, c: usize) {
         let s = &self.st().songs[i];
-        if !s.charts[c].mine {
+        if !s.charts[c].editable {
             return;
         }
         if s.charts.len() == 1 {
@@ -910,7 +911,9 @@ impl Core {
 
     // ---- the right-click menu
     pub(super) fn ctx_menu(&mut self, p: &mut Pen) {
-        let Some((what, mx, my)) = self.ctx.clone() else { return };
+        let Some((what, mx, my)) = self.context_menu.clone() else {
+            return;
+        };
         let st = self.st();
         let ok = match &what {
             Ctx::Song(i) => *i < st.songs.len(),
@@ -919,7 +922,7 @@ impl Core {
             Ctx::Skin(id) => st.skins.iter().any(|s| s.id == *id),
         };
         if !ok || self.scene != Scene::Menu {
-            self.ctx = None;
+            self.context_menu = None;
             return;
         }
         let has = |l: &Vec<String>, x: &str| l.iter().any(|y| y == x);
@@ -931,7 +934,7 @@ impl Core {
                     ("Watch autoplay", 1),
                     ("Edit chart", 2),
                     (
-                        if has(&st.set.star, &s.id) {
+                        if has(&st.settings.starred, &s.id) {
                             "Remove star"
                         } else {
                             "Star"
@@ -939,7 +942,7 @@ impl Core {
                         3,
                     ),
                     (
-                        if has(&st.set.pin, &s.id) {
+                        if has(&st.settings.pinned, &s.id) {
                             "Unpin"
                         } else {
                             "Pin to the top"
@@ -960,10 +963,10 @@ impl Core {
                 let mut l = vec![
                     ("Play", 0),
                     ("Watch autoplay", 1),
-                    (if c.mine { "Edit chart" } else { "Edit a copy" }, 2),
+                    (if c.editable { "Edit chart" } else { "Edit a copy" }, 2),
                     ("Export this chart", 7),
                 ];
-                if c.mine {
+                if c.editable {
                     l.push(("Delete chart", 9))
                 }
                 (format!("{}K {}", c.keys, c.name), l)
@@ -973,7 +976,7 @@ impl Core {
                 vec![
                     (if self.is_open(n) { "Close" } else { "Open" }, 0),
                     (
-                        if has(&st.set.pin, &format!("pack:{n}")) {
+                        if has(&st.settings.pinned, &format!("pack:{n}")) {
                             "Unpin"
                         } else {
                             "Pin to the top"
@@ -1030,7 +1033,7 @@ impl Core {
         }
         let Some(k) = pick else {
             if (self.ui.pressed || self.ui.rclick) && !self.ui.over(x, y, w, h) && !self.ctx_new {
-                self.ctx = None
+                self.context_menu = None
             }
             self.ctx_new = false;
             return;
@@ -1043,7 +1046,7 @@ impl Core {
                 }
             }
         }
-        self.ctx = None;
+        self.context_menu = None;
         self.sure = None;
         self.ui.released = false;
         self.ui.pressed = false;

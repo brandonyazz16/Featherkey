@@ -68,8 +68,8 @@ pub fn ext(b: &[u8]) -> &'static str {
 #[derive(Clone, Copy)]
 pub struct Shown {
     pub tex: u32,
-    pub w: f32,
-    pub h: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 impl Shown {
@@ -83,8 +83,8 @@ impl Shown {
         if v <= 0. {
             return;
         }
-        let z = (w / self.w).max(h / self.h);
-        let (a, b) = (w / z / self.w / 2., h / z / self.h / 2.);
+        let z = (w / self.width).max(h / self.height);
+        let (a, b) = (w / z / self.width / 2., h / z / self.height / 2.);
         p.picture(
             self.tex,
             x,
@@ -92,7 +92,7 @@ impl Shown {
             w,
             h,
             Put {
-                uv: {
+                texture_area: {
                     let m = mid.clamp(b, 1. - b);
                     [0.5 - a, m - b, 0.5 + a, m + b]
                 },

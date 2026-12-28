@@ -128,11 +128,11 @@ pub fn to_osu(s: &Song, c: &Chart, audio: &str) -> String {
         if n.end > 0. {
             format!(
                 "{x},192,{},128,0,{}:0:0:0:0:",
-                whole(n.t),
-                whole(n.end).max(whole(n.t) + 1)
+                whole(n.time),
+                whole(n.end).max(whole(n.time) + 1)
             )
         } else {
-            format!("{x},192,{},1,0,0:0:0:0:", whole(n.t))
+            format!("{x},192,{},1,0,0:0:0:0:", whole(n.time))
         }
     }));
     o.push(String::new());
@@ -167,10 +167,10 @@ pub fn to_qua(s: &Song, c: &Chart, audio: &str) -> String {
     }
     o.extend(["SliderVelocities: []".into(), "HitObjects:".to_string()]);
     for n in &c.notes {
-        o.push(format!("- StartTime: {}", whole(n.t)));
+        o.push(format!("- StartTime: {}", whole(n.time)));
         o.push(format!("  Lane: {}", n.lane + 1));
         if n.end > 0. {
-            o.push(format!("  EndTime: {}", whole(n.end).max(whole(n.t) + 1)))
+            o.push(format!("  EndTime: {}", whole(n.end).max(whole(n.time) + 1)))
         }
         o.push("  KeySounds: []".into())
     }
@@ -182,7 +182,7 @@ pub fn to_qua(s: &Song, c: &Chart, audio: &str) -> String {
 pub fn to_sm(s: &Song, charts: &[&Chart], audio: &str) -> String {
     let v = |x: &str| clean(x).replace([':', ';', '#', '\\'], " ").trim().to_string();
     let mut seg: Vec<Tempo> = s.tempo_of(charts[0]).to_vec();
-    let first = charts.iter().fold(1e9f64, |a, c| a.min(c.notes[0].t));
+    let first = charts.iter().fold(1e9f64, |a, c| a.min(c.notes[0].time));
     while first < seg[0].at - 0.001 {
         seg[0].at -= 240. / seg[0].bpm
     }
@@ -240,11 +240,11 @@ pub fn to_sm(s: &Song, charts: &[&Chart], audio: &str) -> String {
             }
         };
         for n in &c.notes {
-            put(row(n.t), n.lane, if n.end > 0. { b'2' } else { b'1' })
+            put(row(n.time), n.lane, if n.end > 0. { b'2' } else { b'1' })
         }
         for n in &c.notes {
             if n.end > 0. {
-                put((row(n.t) + 1).max(row(n.end)), n.lane, b'3')
+                put((row(n.time) + 1).max(row(n.end)), n.lane, b'3')
             }
         }
         let last = cells.keys().max().unwrap_or(&0) / 192;
@@ -265,7 +265,7 @@ pub fn to_sm(s: &Song, charts: &[&Chart], audio: &str) -> String {
                     .join("\n")
             })
             .collect();
-        let nps = c.notes.len() as f64 / (c.notes[c.notes.len() - 1].t - c.notes[0].t).max(1.);
+        let nps = c.notes.len() as f64 / (c.notes[c.notes.len() - 1].time - c.notes[0].time).max(1.);
         o.extend([
             "#NOTES:".into(),
             format!("     {}:", ["dance-single", "pump-single", "dance-solo"][c.keys - 4]),
@@ -508,12 +508,16 @@ pub fn backup(st: &Store, w: Want, to: &Path, say: &mut dyn FnMut(String)) -> Re
     let mut z = Zip(zip::ZipWriter::new(BufWriter::new(
         fs::File::create(&part).map_err(|e| e.to_string())?,
     )));
-    let set = st.set.write();
+    let set = st.settings.write();
     let mut book = json!({ "featherkey": 1, "version": env!("CARGO_PKG_VERSION"), "app": true });
     let rd = |p: &Path| fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
     if w.songs {
         let mut l = vec![];
-        let mine: Vec<&Song> = st.songs.iter().filter(|s| s.charts.iter().any(|c| c.mine)).collect();
+        let mine: Vec<&Song> = st
+            .songs
+            .iter()
+            .filter(|s| s.charts.iter().any(|c| c.editable))
+            .collect();
         for (i, s) in mine.iter().enumerate() {
             say(format!("Packing songs, {} of {}", i + 1, mine.len()));
             let d = st.song_dir(&s.id);
@@ -559,18 +563,32 @@ pub fn backup(st: &Store, w: Want, to: &Path, say: &mut dyn FnMut(String)) -> Re
                         .map_or(String::new(), |x| x.1.into())
                 });
                 from.push(json!([
-                    if s.origin.is_empty() {
+                    if s.pack.is_empty() {
                         f
                     } else {
-                        format!("{}/{}/{f}", s.origin, file_safe(&s.title))
+                        format!("{}/{}/{f}", s.pack, file_safe(&s.title))
                     },
                     q
                 ]))
             }
-            l.push(json!({ "id": s.id, "base": base, "was": if s.was.is_empty() { Value::Null } else { s.was.clone().into() }, "text": format!("{n}.txt"), "audio": audio, "back": art[0], "card": art[1], "from": from }))
+            l.push(json!({
+                "id": s.id,
+                "base": base,
+                "was": if s.original_title.is_empty() { Value::Null } else { s.original_title.clone().into() },
+                "text": format!("{n}.txt"),
+                "audio": audio,
+                "back": art[0],
+                "card": art[1],
+                "from": from,
+            }))
         }
         let mut pics = vec![];
-        for (i, s) in st.songs.iter().filter(|s| !s.charts.iter().any(|c| c.mine)).enumerate() {
+        for (i, s) in st
+            .songs
+            .iter()
+            .filter(|s| !s.charts.iter().any(|c| c.editable))
+            .enumerate()
+        {
             if let Ok(b) = fs::read(st.song_dir(&s.id).join("back")) {
                 let q = format!("songs/picture {}", i + 1);
                 z.add(&q, &b)?;

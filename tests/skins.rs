@@ -1,4 +1,5 @@
-//! Compares what we read from skins with what the site reads from the same skins. FK_SKINS is a backup .zip, FK_SKIN_REF the site's answers.
+//! Compares what we read from skins with what the site reads from the same skins. FK_SKINS is a backup .zip,
+//! FK_SKIN_REF the site's answers.
 use featherkey::{
     skin::*,
     store::{Look, Store},
@@ -45,10 +46,10 @@ fn same_as_the_site() {
                             && l.iter().zip(q).all(|(a, b)| {
                                 let a = Spec::parse(a.as_str().unwrap());
                                 a.file == b.file
-                                    && a.n == b.n
+                                    && a.piece == b.piece
                                     && a.rows == b.rows
                                     && a.cols == b.cols
-                                    && a.deg == b.deg
+                                    && a.turn == b.turn
                                     && (a.w - b.w).abs() < 1e-6
                                     && (a.h - b.h).abs() < 1e-6
                             })
@@ -89,18 +90,18 @@ fn same_as_the_site() {
             }
             let (a, b) = (sk.setup(k), &w["setup"]);
             for (q, v) in [
-                ("w", a.w),
-                ("sp", a.sp),
-                ("ref", a.high),
-                ("hp", a.hp),
-                ("lp", a.lp),
-                ("fw", a.fw),
-                ("bga", a.bga),
+                ("w", a.column),
+                ("sp", a.spacing),
+                ("ref", a.note_scale_width),
+                ("hp", a.hit_line),
+                ("lp", a.light_line),
+                ("fw", a.flash_width),
+                ("bga", a.back_alpha),
                 ("body", a.body as f32),
                 ("cap", a.cap),
-                ("hpo", a.hpo),
-                ("lo", a.lo),
-                ("jh", a.jh),
+                ("hpo", a.hit_offset),
+                ("lo", a.light_offset),
+                ("jh", a.judge_height),
             ] {
                 if let Some(x) = b[q].as_f64() {
                     if (x - v as f64).abs() > 1e-3 {
@@ -108,7 +109,7 @@ fn same_as_the_site() {
                     }
                 }
             }
-            for (q, v) in [("under", a.under), ("tailFlip", a.flip)] {
+            for (q, v) in [("under", a.keys_under_notes), ("tailFlip", a.flip)] {
                 if b[q].as_bool().map_or(false, |x| x != v) {
                     say(format!("{id} {k}K {q}: app {v}"))
                 }
@@ -145,8 +146,8 @@ fn same_as_the_site() {
                             .map_or(vec![0.; 4], |x| x.iter().map(|y| y.as_f64().unwrap_or(0.)).collect());
                         let q0 = &q[0];
                         let ok = f(0) as usize == q.len()
-                            && (f(1) - q0.w as f64).abs() < 0.01
-                            && (f(2) - q0.h as f64).abs() < 0.01
+                            && (f(1) - q0.width as f64).abs() < 0.01
+                            && (f(2) - q0.height as f64).abs() < 0.01
                             && (q0.blank || (0..4).all(|i| (b[i] - q0.bounds[i] as f64).abs() < 0.02))
                             && l[5].as_bool().unwrap_or(false) == (q0.clear && !q0.blank);
                         (!ok).then(|| format!("{id} {k}K picture {name}: site {w} app {} {:?}", q.len(), q0))
@@ -160,7 +161,12 @@ fn same_as_the_site() {
                 }
             };
             for c in 0..k {
-                for (s, l) in [("body", &p.body), ("tail", &p.tail), ("key", &p.key), ("keyd", &p.keyd)] {
+                for (s, l) in [
+                    ("body", &p.body),
+                    ("tail", &p.tail),
+                    ("key", &p.receptors),
+                    ("keyd", &p.receptors_down),
+                ] {
                     if let Some(t) = chk(format!("{s}{c}"), &l[c]) {
                         say(t)
                     }
@@ -177,8 +183,8 @@ fn same_as_the_site() {
                 ("hint", &p.hint),
                 ("light", &p.light),
                 ("bottom", &p.bottom),
-                ("flashn", &p.flashn),
-                ("flashl", &p.flashl),
+                ("flashn", &p.flash_note),
+                ("flashl", &p.flash_hold),
             ] {
                 if let Some(t) = chk(s.into(), g) {
                     say(t)

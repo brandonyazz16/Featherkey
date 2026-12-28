@@ -8,11 +8,11 @@ const PANEL_W: f32 = 296.;
 type Key = (u64, usize);
 
 fn key(n: &Note) -> Key {
-    (n.t.to_bits(), n.lane)
+    (n.time.to_bits(), n.lane)
 }
 
 fn order(mut l: Vec<Note>) -> Vec<Note> {
-    l.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.lane.cmp(&b.lane)));
+    l.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.lane.cmp(&b.lane)));
     l
 }
 
@@ -20,7 +20,7 @@ fn last(n: &Note) -> f64 {
     if n.end > 0. {
         n.end
     } else {
-        n.t
+        n.time
     }
 }
 
@@ -31,7 +31,7 @@ pub fn merge(old: &[Note], fresh: &[Note]) -> Vec<Note> {
         .filter(|n| {
             !fresh
                 .iter()
-                .any(|f| f.lane == n.lane && n.t <= last(f) + 0.002 && last(n) >= f.t - 0.002)
+                .any(|f| f.lane == n.lane && n.time <= last(f) + 0.002 && last(n) >= f.time - 0.002)
         })
         .copied()
         .collect();
@@ -74,12 +74,12 @@ pub struct Compose {
     pub tempo: Vec<Tempo>,
     own_tempo: bool,
     own_song: bool,
-    pub sel: HashSet<Key>,
+    pub selected: HashSet<Key>,
     past: Vec<Vec<Note>>,
     future: Vec<Vec<Note>>,
     pub snap: usize,
     pub tool: Tool,
-    pub cur: f64,
+    pub cursor: f64,
     pub playing: bool,
     zoom: f64,
     share: f64,
@@ -90,11 +90,11 @@ pub struct Compose {
     wave: Vec<f32>,
     pub length: f64,
     taps: Vec<f64>,
-    act: Option<Act>,
+    drag: Option<Act>,
     hover: Option<(usize, f64)>,
     clip: Vec<Note>,
     dirty: Option<Instant>,
-    pub say: String,
+    pub message: String,
     scroll: f32,
     scroll_to: f32,
     end: f32,
@@ -103,12 +103,12 @@ pub struct Compose {
 }
 
 struct G {
-    k: usize,
-    lw: f32,
-    x0: f32,
+    lanes: usize,
+    lane_width: f32,
+    left: f32,
     line: f32,
-    r: f32,
-    h: f32,
+    radius: f32,
+    height: f32,
 }
 
 impl Compose {
@@ -143,13 +143,13 @@ impl Compose {
         }
         self.future.clear();
         self.notes = notes;
-        self.sel = sel;
+        self.selected = sel;
         self.changed()
     }
 
     fn changed(&mut self) {
         self.dirty = Some(Instant::now());
-        self.say = "Saving".into()
+        self.message = "Saving".into()
     }
 
     pub fn undo(&mut self, forward: bool) {
@@ -160,12 +160,12 @@ impl Compose {
         };
         let Some(x) = a.pop() else { return };
         b.push(std::mem::replace(&mut self.notes, x));
-        self.sel.clear();
+        self.selected.clear();
         self.changed()
     }
 
     fn seek(&mut self, t: f64) {
-        self.cur = t.clamp(0., self.length);
+        self.cursor = t.clamp(0., self.length);
         if !self.playing {
             let l: Vec<usize> = self.held.keys().copied().collect();
             for c in l {
@@ -176,19 +176,23 @@ impl Compose {
 
     /// One step up or down the grid, stopping at tempo changes.
     fn nudge(&mut self, d: f64) {
-        let l = self.step(self.cur + if d < 0. { -1e-4 } else { 1e-4 });
-        let next = self.tempo.get(self.seg(self.cur) + 1).map(|x| x.at);
-        if d > 0. && next.map_or(false, |n| n <= self.cur + l + 1e-6) {
+        let l = self.step(self.cursor + if d < 0. { -1e-4 } else { 1e-4 });
+        let next = self.tempo.get(self.seg(self.cursor) + 1).map(|x| x.at);
+        if d > 0. && next.map_or(false, |n| n <= self.cursor + l + 1e-6) {
             return self.seek(next.unwrap());
         }
-        let t = self.snap_t(self.cur + d * l);
-        let to = if d < 0. && t > self.cur - 1e-4 { self.cur - l } else { t };
+        let t = self.snap_t(self.cursor + d * l);
+        let to = if d < 0. && t > self.cursor - 1e-4 {
+            self.cursor - l
+        } else {
+            t
+        };
         self.seek(to)
     }
 
     /// Hold a lane key and move forward to pull the note into a hold.
     fn stretch(&mut self, c: usize) {
-        let cur = self.cur;
+        let cur = self.cursor;
         let Some(n) = self.held.get(&c).and_then(|h| h.note) else {
             return;
         };
@@ -196,7 +200,7 @@ impl Compose {
             return;
         }
         let f = Note {
-            end: if cur > n.t + 0.01 { cur } else { 0. },
+            end: if cur > n.time + 0.01 { cur } else { 0. },
             ..n
         };
         let rest: Vec<Note> = self.notes.iter().filter(|x| **x != n).copied().collect();
@@ -213,7 +217,7 @@ impl Compose {
         let before = self.notes.clone();
         if let Some(t) = at {
             let n = Note {
-                t: self.snap_t(t),
+                time: self.snap_t(t),
                 lane: c,
                 end: 0.,
             };
@@ -226,15 +230,15 @@ impl Compose {
             );
             return self.apply(merge(&before, &[n]), HashSet::new(), before);
         }
-        let cur = self.cur;
+        let cur = self.cursor;
         let hit = self
             .notes
             .iter()
-            .find(|n| n.lane == c && (n.t - cur).abs() < 0.002)
+            .find(|n| n.lane == c && (n.time - cur).abs() < 0.002)
             .or(self
                 .notes
                 .iter()
-                .find(|n| n.lane == c && n.end > 0. && n.t < cur && n.end > cur - 0.002))
+                .find(|n| n.lane == c && n.end > 0. && n.time < cur && n.end > cur - 0.002))
             .copied();
         if let Some(h) = hit {
             self.held.insert(c, Held { rec: None, note: None });
@@ -242,7 +246,7 @@ impl Compose {
             self.apply(l, HashSet::new(), before)
         } else {
             let n = Note {
-                t: cur,
+                time: cur,
                 lane: c,
                 end: 0.,
             };
@@ -264,7 +268,7 @@ impl Compose {
         };
         if t - from > 0.22 && self.notes.contains(&n) {
             let e = self.snap_t(t);
-            if e > n.t {
+            if e > n.time {
                 let rest: Vec<Note> = self.notes.iter().filter(|x| **x != n).copied().collect();
                 self.notes = merge(&rest, &[Note { end: e, ..n }]);
                 self.changed()
@@ -275,7 +279,7 @@ impl Compose {
     fn picked(&self) -> Vec<Note> {
         self.notes
             .iter()
-            .filter(|n| self.sel.contains(&key(n)))
+            .filter(|n| self.selected.contains(&key(n)))
             .copied()
             .collect()
     }
@@ -283,13 +287,13 @@ impl Compose {
     fn unpicked(&self) -> Vec<Note> {
         self.notes
             .iter()
-            .filter(|n| !self.sel.contains(&key(n)))
+            .filter(|n| !self.selected.contains(&key(n)))
             .copied()
             .collect()
     }
 
     pub fn all(&mut self) {
-        self.sel = self.notes.iter().map(key).collect()
+        self.selected = self.notes.iter().map(key).collect()
     }
 
     pub fn copy(&mut self) {
@@ -297,33 +301,37 @@ impl Compose {
         if l.is_empty() {
             return;
         }
-        let t = l[0].t;
+        let t = l[0].time;
         self.clip = l
             .iter()
             .map(|n| Note {
-                t: n.t - t,
+                time: n.time - t,
                 lane: n.lane,
                 end: if n.end > 0. { n.end - t } else { 0. },
             })
             .collect();
-        self.say = format!("Copied {}. Move the line and paste.", l.len())
+        self.message = format!("Copied {}. Move the line and paste.", l.len())
     }
 
     pub fn remove(&mut self) {
-        if !self.sel.is_empty() {
+        if !self.selected.is_empty() {
             let (l, b) = (self.unpicked(), self.notes.clone());
             self.apply(l, HashSet::new(), b)
         }
     }
 
     pub fn paste(&mut self) {
-        let at = if self.playing { self.snap_t(self.cur) } else { self.cur };
+        let at = if self.playing {
+            self.snap_t(self.cursor)
+        } else {
+            self.cursor
+        };
         let f: Vec<Note> = self
             .clip
             .iter()
-            .filter(|n| n.lane < self.keys && at + n.t <= self.length)
+            .filter(|n| n.lane < self.keys && at + n.time <= self.length)
             .map(|n| Note {
-                t: at + n.t,
+                time: at + n.time,
                 lane: n.lane,
                 end: if n.end > 0. { at + n.end } else { 0. },
             })
@@ -335,7 +343,7 @@ impl Compose {
     }
 
     pub fn mirror(&mut self) {
-        if self.sel.is_empty() {
+        if self.selected.is_empty() {
             return;
         }
         let k = self.keys;
@@ -356,9 +364,9 @@ impl Compose {
         if !(20. ..=600.).contains(&bpm) || !first.is_finite() {
             return false;
         }
-        let i = self.seg(self.cur);
+        let i = self.seg(self.cursor);
         if (i > 0 && first <= self.tempo[i - 1].at) || self.tempo.get(i + 1).map_or(false, |n| first >= n.at) {
-            self.say = "That would run into the next tempo change.".into();
+            self.message = "That would run into the next tempo change.".into();
             return false;
         }
         self.tempo[i].at = first;
@@ -368,26 +376,26 @@ impl Compose {
     }
 
     fn cut(&mut self) {
-        let i = self.seg(self.cur);
-        if self.cur <= 0. {
-            self.say = "Move the line to where the tempo changes first.".into();
+        let i = self.seg(self.cursor);
+        if self.cursor <= 0. {
+            self.message = "Move the line to where the tempo changes first.".into();
             return;
         }
-        if (self.tempo[i].at - self.cur).abs() < 0.002 {
-            self.say = "There is a tempo change here already.".into();
+        if (self.tempo[i].at - self.cursor).abs() < 0.002 {
+            self.message = "There is a tempo change here already.".into();
             return;
         }
         let b = self.tempo[i].bpm;
         self.tempo.insert(
             i + 1,
             Tempo {
-                at: self.cur,
+                at: self.cursor,
                 bpm: b,
                 beat: 0.,
             },
         );
         self.changed();
-        self.say = "Now set the new BPM.".into()
+        self.message = "Now set the new BPM.".into()
     }
 
     /// Works out the tempo from your taps.
@@ -395,7 +403,7 @@ impl Compose {
         self.taps.push(t);
         let n = self.taps.len();
         if n < 8 {
-            self.say = format!("{} more tap{}", 8 - n, if n == 7 { "" } else { "s" });
+            self.message = format!("{} more tap{}", 8 - n, if n == 7 { "" } else { "s" });
             return;
         }
         let mi = (n - 1) as f64 / 2.;
@@ -409,12 +417,12 @@ impl Compose {
             / (0..n).map(|i| (i as f64 - mi).powi(2)).sum::<f64>();
         let b = 60. / l;
         let first = if self.tempo.len() > 1 {
-            self.tempo[self.seg(self.cur)].at
+            self.tempo[self.seg(self.cursor)].at
         } else {
             (mt - mi * l).rem_euclid(l)
         };
         if self.timing((b * 100.).round() / 100., (first * 1e4).round() / 1e4) {
-            self.say = format!("{b:.1} BPM from {n} taps")
+            self.message = format!("{b:.1} BPM from {n} taps")
         }
     }
 
@@ -423,32 +431,34 @@ impl Compose {
         let wide = w - PANEL_W - MAP;
         let lw = ((wide - 24.) / k as f32).min(72.);
         G {
-            k,
-            lw,
-            x0: PANEL_W + (wide - lw * k as f32) / 2.,
+            lanes: k,
+            lane_width: lw,
+            left: PANEL_W + (wide - lw * k as f32) / 2.,
             line: h * 0.8,
-            r: lw / 2. - 3.,
-            h,
+            radius: lw / 2. - 3.,
+            height: h,
         }
     }
 
     fn y(&self, t: f64, g: &G) -> f32 {
-        g.line - ((t - self.cur) * self.zoom) as f32
+        g.line - ((t - self.cursor) * self.zoom) as f32
     }
 
     fn t(&self, y: f32, g: &G) -> f64 {
-        self.cur + (g.line - y) as f64 / self.zoom
+        self.cursor + (g.line - y) as f64 / self.zoom
     }
 
     fn note_at(&self, x: f32, y: f32, g: &G) -> Option<Note> {
-        let c = ((x - g.x0) / g.lw).floor();
-        let reach = ((self.step(self.cur) * self.zoom * 0.5) as f32).min(g.r).max(9.);
+        let c = ((x - g.left) / g.lane_width).floor();
+        let reach = ((self.step(self.cursor) * self.zoom * 0.5) as f32)
+            .min(g.radius)
+            .max(9.);
         let (mut best, mut bd) = (None, f32::MAX);
         for n in &self.notes {
             if n.lane as f32 != c {
                 continue;
             }
-            let y1 = self.y(n.t, g);
+            let y1 = self.y(n.time, g);
             let d = (y - y1).abs();
             if d <= reach && d < bd {
                 best = Some(*n);
@@ -462,7 +472,7 @@ impl Compose {
 
     fn erase(&mut self, n: Note) {
         self.notes.retain(|x| *x != n);
-        self.sel.remove(&key(&n));
+        self.selected.remove(&key(&n));
     }
 
     fn press(&mut self, x: f32, y: f32, g: &G, w: f32, right: bool, shift: bool) {
@@ -487,13 +497,13 @@ impl Compose {
             done: false,
         };
         if a.map {
-            self.act = Some(a);
+            self.drag = Some(a);
             return;
         }
-        let c = ((x - g.x0) / g.lw).floor() as i64;
+        let c = ((x - g.left) / g.lane_width).floor() as i64;
         let n = self.note_at(x, y, g);
-        let inside = c >= 0 && c < g.k as i64;
-        let mine = n.map_or(false, |n| self.sel.contains(&key(&n)));
+        let inside = c >= 0 && c < g.lanes as i64;
+        let mine = n.map_or(false, |n| self.selected.contains(&key(&n)));
         match (a.tool, n) {
             (Tool::Erase, n) => {
                 if let Some(n) = n {
@@ -505,47 +515,47 @@ impl Compose {
                     a.tail = Some(n)
                 } else {
                     if !mine {
-                        self.sel = [key(&n)].into()
+                        self.selected = [key(&n)].into()
                     }
                     a.moving = self.picked();
-                    a.anchor = n.t;
+                    a.anchor = n.time;
                     a.from = self.t(y, g);
                     a.lane = c
                 }
             }
             (Tool::Select, Some(n)) => {
-                if !self.sel.remove(&key(&n)) {
-                    self.sel.insert(key(&n));
+                if !self.selected.remove(&key(&n)) {
+                    self.selected.insert(key(&n));
                 }
                 a.done = true
             }
             (Tool::Select, None) => {
                 a.boxed = Some((x, self.t(y, g)));
                 if !shift {
-                    self.sel.clear()
+                    self.selected.clear()
                 }
-                a.base = self.sel.clone()
+                a.base = self.selected.clone()
             }
             (_, None) if inside && self.t(y, g) > -0.05 => {
                 let f = Note {
-                    t: self.snap_t(self.t(y, g)),
+                    time: self.snap_t(self.t(y, g)),
                     lane: c as usize,
                     end: 0.,
                 };
-                self.sel.clear();
+                self.selected.clear();
                 self.notes = merge(&self.notes, &[f]);
                 a.fresh = Some(f)
             }
-            _ => self.sel.clear(),
+            _ => self.selected.clear(),
         }
-        self.act = Some(a)
+        self.drag = Some(a)
     }
 
     fn drag(&mut self, x: f32, y: f32, g: &G) {
-        let Some(a) = self.act.take() else { return };
+        let Some(a) = self.drag.take() else { return };
         let t = self.snap_t(self.t(y, g));
         if a.map {
-            let to = ((g.h - y) / g.h) as f64 * self.length;
+            let to = ((g.height - y) / g.height) as f64 * self.length;
             self.seek(to)
         } else if a.tool == Tool::Erase {
             if let Some(n) = self.note_at(x, y, g) {
@@ -553,7 +563,7 @@ impl Compose {
             }
         } else if let Some(o) = a.fresh.or(a.tail) {
             let n = Note {
-                end: if t > o.t + 0.002 { t } else { 0. },
+                end: if t > o.time + 0.002 { t } else { 0. },
                 ..o
             };
             let rest: Vec<Note> = a.before.iter().filter(|q| Some(**q) != a.tail).copied().collect();
@@ -564,45 +574,45 @@ impl Compose {
                 .moving
                 .iter()
                 .fold((9i64, 0i64), |q, n| (q.0.min(n.lane as i64), q.1.max(n.lane as i64)));
-            let dc = (((x - g.x0) / g.lw).floor() as i64 - a.lane).clamp(-lo, g.k as i64 - 1 - hi);
-            if a.moving.iter().all(|n| n.t + dt >= 0.) {
+            let dc = (((x - g.left) / g.lane_width).floor() as i64 - a.lane).clamp(-lo, g.lanes as i64 - 1 - hi);
+            if a.moving.iter().all(|n| n.time + dt >= 0.) {
                 if dt == 0. && dc == 0 {
                     self.notes = a.before.clone();
-                    self.sel = a.moving.iter().map(key).collect()
+                    self.selected = a.moving.iter().map(key).collect()
                 } else {
                     let f: Vec<Note> = a
                         .moving
                         .iter()
                         .map(|n| Note {
-                            t: n.t + dt,
+                            time: n.time + dt,
                             lane: (n.lane as i64 + dc) as usize,
                             end: if n.end > 0. { n.end + dt } else { 0. },
                         })
                         .collect();
                     let rest: Vec<Note> = a.before.iter().filter(|n| !a.moving.contains(n)).copied().collect();
                     self.notes = merge(&rest, &f);
-                    self.sel = f.iter().map(key).collect()
+                    self.selected = f.iter().map(key).collect()
                 }
             }
         } else if let Some((bx, bt)) = a.boxed {
             let now = self.t(y, g);
             let (t0, t1, l, r) = (bt.min(now), bt.max(now), bx.min(x), bx.max(x));
-            self.sel = a.base.clone();
+            self.selected = a.base.clone();
             for n in &self.notes {
-                let nx = g.x0 + (n.lane as f32 + 0.5) * g.lw;
-                if n.t >= t0 && n.t <= t1 && nx > l - g.r && nx < r + g.r {
-                    self.sel.insert(key(n));
+                let nx = g.left + (n.lane as f32 + 0.5) * g.lane_width;
+                if n.time >= t0 && n.time <= t1 && nx > l - g.radius && nx < r + g.radius {
+                    self.selected.insert(key(n));
                 }
             }
         }
-        self.act = Some(a)
+        self.drag = Some(a)
     }
 
     fn drop_(&mut self) {
-        if let Some(a) = self.act.take() {
+        if let Some(a) = self.drag.take() {
             if self.notes != a.before {
                 let now = std::mem::replace(&mut self.notes, a.before.clone());
-                let s = std::mem::take(&mut self.sel);
+                let s = std::mem::take(&mut self.selected);
                 self.apply(now, s, a.before)
             }
         }
@@ -614,9 +624,9 @@ impl Compose {
         if self.tick {
             let mut p = -1.;
             for n in &self.notes {
-                if n.t != p {
-                    o.push((n.t, 0));
-                    p = n.t
+                if n.time != p {
+                    o.push((n.time, 0));
+                    p = n.time
                 }
             }
         }
@@ -763,7 +773,7 @@ impl Core {
         let s = &self.st().songs[i];
         let (mut c, mut own_song) = (s.charts[chart].clone(), !s.id.starts_with("built-in:"));
         let mut at = chart;
-        if !c.mine {
+        if !c.editable {
             let mut n = 2;
             let base = format!("{} edit", c.name);
             c.name = base.clone();
@@ -771,7 +781,7 @@ impl Core {
                 c.name = format!("{base} {n}");
                 n += 1
             }
-            c.mine = true;
+            c.editable = true;
             at = s.charts.len();
             own_song = false
         }
@@ -803,12 +813,12 @@ impl Core {
             own_song,
             notes: c.notes,
             tempo,
-            sel: HashSet::new(),
+            selected: HashSet::new(),
             past: vec![],
             future: vec![],
             snap: 4,
             tool: Tool::Draw,
-            cur: 0.,
+            cursor: 0.,
             playing: false,
             zoom: 400.,
             share,
@@ -819,11 +829,11 @@ impl Core {
             wave,
             length: p.seconds(),
             taps: vec![],
-            act: None,
+            drag: None,
             hover: None,
             clip: std::mem::take(&mut self.ed_clip),
             dirty: None,
-            say: format!("{}K. Saves by itself.", c.keys),
+            message: format!("{}K. Saves by itself.", c.keys),
             scroll: 0.,
             scroll_to: 0.,
             end: 0.,
@@ -853,7 +863,7 @@ impl Core {
             name,
             notes: vec![],
             tempo: None,
-            mine: true,
+            editable: true,
         });
         let at = s.charts.len() - 1;
         self.compose(at)
@@ -887,8 +897,8 @@ impl Core {
         if e.own_song {
             let t = e.names[1].trim().to_string();
             if !t.is_empty() && !taken.contains(&t) {
-                if st.set.song == s.title {
-                    st.set.song = t.clone()
+                if st.settings.song == s.title {
+                    st.settings.song = t.clone()
                 }
                 s.title = t
             }
@@ -899,7 +909,7 @@ impl Core {
         }
         let mut s = s.clone();
         let r = st.keep_song(&mut s, None, &[]);
-        e.say = match r {
+        e.message = match r {
             Ok(_) => format!(
                 "Saved. {} note{}",
                 e.notes.len(),
@@ -925,12 +935,12 @@ impl Core {
     fn compose_play(&mut self) {
         let Some(p) = self.pcm.clone() else { return };
         let e = self.compose.as_mut().unwrap();
-        if e.cur >= e.length - 0.05 {
-            e.cur = 0.
+        if e.cursor >= e.length - 0.05 {
+            e.cursor = 0.
         }
         e.playing = true;
         e.held.clear();
-        let (at, rate, l) = (e.cur, e.rate, e.clicks());
+        let (at, rate, l) = (e.cursor, e.rate, e.clicks());
         self.audio.play(p, at, rate, 0., 0.);
         self.audio.clicks(&l)
     }
@@ -944,7 +954,7 @@ impl Core {
         e.playing = false;
         e.held.clear();
         if snap {
-            e.cur = e.snap_t(e.cur)
+            e.cursor = e.snap_t(e.cursor)
         }
     }
 
@@ -971,18 +981,18 @@ impl Core {
         self.compose_stop(false);
         self.field_done();
         let e = self.compose.as_mut().unwrap();
-        if !e.notes.iter().any(|n| n.t >= e.cur) {
-            e.say = "No notes after this point. Scroll back first.".into();
+        if !e.notes.iter().any(|n| n.time >= e.cursor) {
+            e.message = "No notes after this point. Scroll back first.".into();
             return;
         }
         e.held.clear();
-        let at = e.cur;
+        let at = e.cursor;
         let c = Chart {
             keys: e.keys,
             name: String::new(),
             notes: e.notes.clone(),
             tempo: Some(e.tempo.clone()),
-            mine: true,
+            editable: true,
         };
         let st = self.st();
         let s = &st.songs[self.song];
@@ -990,18 +1000,18 @@ impl Core {
             s,
             &c,
             false,
-            st.set.rate,
-            st.set.judge,
-            st.set.rel,
+            st.settings.rate,
+            st.settings.judge,
+            st.settings.timed_releases,
             Mods::default(),
             1,
             &Extras::default(),
         );
-        run.osu_on = st.set.osu_acc;
+        run.osu_on = st.settings.osu_acc;
         run.skip_to(at);
         let rate = run.rate;
         run.now = at - 1.5 * rate;
-        self.codes = st.set.keys[&c.keys].iter().map(|k| input::code_of(k)).collect();
+        self.codes = st.settings.keys[&c.keys].iter().map(|k| input::code_of(k)).collect();
         self.run = Some(run);
         let Some(p) = self.pcm.clone() else { return };
         let off = self.cfg().offset / 1000.;
@@ -1019,7 +1029,7 @@ impl Core {
         while self.input.keys.try_recv().is_ok() {}
         if let (Some(r), Some(e)) = (r, self.compose.as_mut()) {
             if r.judged > 0 {
-                e.say = format!("{:.2}% over {} notes", r.percent(), r.judged)
+                e.message = format!("{:.2}% over {} notes", r.percent(), r.judged)
             }
         }
     }
@@ -1029,7 +1039,7 @@ impl Core {
         let Some((id, t)) = self.field.take() else { return };
         let Some(e) = self.compose.as_mut() else { return };
         let v = t.trim().parse::<f64>();
-        let i = e.seg(e.cur);
+        let i = e.seg(e.cursor);
         match id {
             0..=2 => {
                 if e.names[id as usize] != t {
@@ -1131,7 +1141,7 @@ impl Core {
             return;
         }
         let e = self.compose.as_mut().unwrap();
-        let bar = 240. / e.tempo[e.seg(e.cur)].bpm;
+        let bar = 240. / e.tempo[e.seg(e.cursor)].bpm;
         match name {
             "Space" | "Enter" if !again => {
                 if e.playing {
@@ -1160,16 +1170,16 @@ impl Core {
                 }]
             }
             "PageUp" => {
-                let t = e.snap_t(e.cur + bar);
+                let t = e.snap_t(e.cursor + bar);
                 self.compose_seek(t)
             }
             "PageDown" => {
-                let t = e.snap_t(e.cur - bar);
+                let t = e.snap_t(e.cursor - bar);
                 self.compose_seek(t)
             }
             "Home" => self.compose_seek(0.),
             "End" => {
-                let t = e.notes.last().map_or(0., |n| n.t);
+                let t = e.notes.last().map_or(0., |n| n.time);
                 self.compose_seek(t)
             }
             "Delete" | "Backspace" => {
@@ -1179,8 +1189,8 @@ impl Core {
             "Escape" => {
                 if e.playing {
                     self.compose_stop(true)
-                } else if !e.sel.is_empty() {
-                    e.sel.clear()
+                } else if !e.selected.is_empty() {
+                    e.selected.clear()
                 } else if !again {
                     self.compose_done()
                 }
@@ -1237,8 +1247,8 @@ impl Core {
         if self.compose.as_ref().unwrap().playing {
             if let Some(t) = song(self, Instant::now()) {
                 let e = self.compose.as_mut().unwrap();
-                e.cur = t.max(0.);
-                if e.cur >= e.length {
+                e.cursor = t.max(0.);
+                if e.cursor >= e.length {
                     self.compose_stop(true)
                 }
             }
@@ -1249,7 +1259,7 @@ impl Core {
             .unwrap()
             .dirty
             .map_or(false, |t| t.elapsed() > Duration::from_millis(500))
-            && self.compose.as_ref().unwrap().act.is_none()
+            && self.compose.as_ref().unwrap().drag.is_none()
         {
             self.compose_save()
         }
@@ -1262,7 +1272,7 @@ impl Core {
         let on = x > PANEL_W;
         // mouse
         if on && self.ui.drag.is_none() {
-            if self.ui.pressed && self.compose.as_ref().unwrap().act.is_none() {
+            if self.ui.pressed && self.compose.as_ref().unwrap().drag.is_none() {
                 let (r, s) = (self.ui.right, self.mods_down.1);
                 self.field_done();
                 self.compose.as_mut().unwrap().press(x, y, &g, w, r, s)
@@ -1288,7 +1298,7 @@ impl Core {
             }
         }
         {
-            let map = self.compose.as_ref().unwrap().act.as_ref().map(|a| (a.map, a.done));
+            let map = self.compose.as_ref().unwrap().drag.as_ref().map(|a| (a.map, a.done));
             if let Some((map, done)) = map {
                 if map {
                     let t = ((h - y) / h) as f64 * self.compose.as_ref().unwrap().length;
@@ -1307,23 +1317,23 @@ impl Core {
         {
             let shift = self.mods_down.1;
             let e = self.compose.as_mut().unwrap();
-            let c = ((x - g.x0) / g.lw).floor();
+            let c = ((x - g.left) / g.lane_width).floor();
             e.hover = (on
-                && e.act.is_none()
+                && e.drag.is_none()
                 && e.tool == Tool::Draw
                 && !shift
                 && !e.playing
                 && c >= 0.
-                && c < g.k as f32
+                && c < g.lanes as f32
                 && x < w - MAP
                 && e.note_at(x, y, &g).is_none())
             .then(|| (c as usize, e.snap_t(e.t(y, &g))))
         }
         // the chart
         let e = self.compose.as_ref().unwrap();
-        let wide = g.lw * g.k as f32;
+        let wide = g.lane_width * g.lanes as f32;
         let (t0, t1) = (e.t(h, &g).max(0.), e.t(0., &g).min(e.length));
-        p.rect(g.x0, 0., wide, h, BLACK);
+        p.rect(g.left, 0., wide, h, BLACK);
         let mut yy = 0.;
         while yy < h {
             let t = e.t(yy, &g);
@@ -1332,7 +1342,7 @@ impl Core {
                 let b = ((t + 2. / e.zoom) * 200.) as usize;
                 let v = (a..=b.max(a)).fold(0f32, |m, i| m.max(e.wave.get(i).copied().unwrap_or(0.)));
                 if v > 0.004 {
-                    p.rect(g.x0 + wide / 2. - v * wide / 2., yy, v * wide, 2., grey(36))
+                    p.rect(g.left + wide / 2. - v * wide / 2., yy, v * wide, 2., grey(36))
                 }
             }
             yy += 2.
@@ -1365,7 +1375,7 @@ impl Core {
                     let (beat, bar) = (j.rem_euclid(sn as i64) == 0, j.rem_euclid(sn as i64 * 4) == 0);
                     let y = e.y(t, &g);
                     p.rect(
-                        g.x0,
+                        g.left,
                         y - if bar { 1. } else { 0.5 },
                         wide,
                         if bar { 2. } else { 1. },
@@ -1380,7 +1390,7 @@ impl Core {
                     if bar && e.tempo.len() == 1 {
                         p.text(
                             &(j / sn as i64 / 4 + 1).to_string(),
-                            g.x0 - 10.,
+                            g.left - 10.,
                             y,
                             14.,
                             false,
@@ -1393,10 +1403,10 @@ impl Core {
             }
             if e.tempo.len() > 1 && s >= t0 {
                 let y = e.y(s, &g);
-                p.rect(g.x0 - 8., y - 1., wide + 16., 2., WHITE);
+                p.rect(g.left - 8., y - 1., wide + 16., 2., WHITE);
                 p.text(
                     &format!("{}", (b * 100.).round() / 100.),
-                    g.x0 - 12.,
+                    g.left - 12.,
                     y,
                     14.,
                     false,
@@ -1406,45 +1416,65 @@ impl Core {
             }
         }
         for n in &e.notes {
-            if n.t > t1 + 0.2 {
+            if n.time > t1 + 0.2 {
                 break;
             }
             if last(n) < t0 - 0.2 {
                 continue;
             }
-            let x = g.x0 + (n.lane as f32 + 0.5) * g.lw;
-            let y = e.y(n.t, &g);
-            let on = e.sel.contains(&key(n));
+            let x = g.left + (n.lane as f32 + 0.5) * g.lane_width;
+            let y = e.y(n.time, &g);
+            let on = e.selected.contains(&key(n));
             if n.end > 0. {
                 let y2 = e.y(n.end, &g);
                 p.round(
-                    x - g.r * 0.7,
-                    y2 - g.r * 0.7,
-                    g.r * 1.4,
-                    y - y2 + g.r * 0.7,
-                    g.r * 0.7,
+                    x - g.radius * 0.7,
+                    y2 - g.radius * 0.7,
+                    g.radius * 1.4,
+                    y - y2 + g.radius * 0.7,
+                    g.radius * 0.7,
                     grey(if on { 176 } else { 106 }),
                 )
             }
-            p.disc(x, y, g.r, if e.playing && n.t < e.cur { grey(140) } else { WHITE });
+            p.disc(
+                x,
+                y,
+                g.radius,
+                if e.playing && n.time < e.cursor {
+                    grey(140)
+                } else {
+                    WHITE
+                },
+            );
             if on {
-                p.ring(x, y, g.r - 4., 4., BLACK)
+                p.ring(x, y, g.radius - 4., 4., BLACK)
             }
         }
-        for c in 0..g.k {
-            p.ring(g.x0 + (c as f32 + 0.5) * g.lw, g.line, g.r + 1., 2., WHITE)
+        for c in 0..g.lanes {
+            p.ring(
+                g.left + (c as f32 + 0.5) * g.lane_width,
+                g.line,
+                g.radius + 1.,
+                2.,
+                WHITE,
+            )
         }
-        p.rect(g.x0 - 8., g.line - 1., wide + 16., 2., WHITE);
+        p.rect(g.left - 8., g.line - 1., wide + 16., 2., WHITE);
         if let Some((c, t)) = e.hover {
-            p.disc(g.x0 + (c as f32 + 0.5) * g.lw, e.y(t, &g), g.r, alpha(WHITE, 0.35))
+            p.disc(
+                g.left + (c as f32 + 0.5) * g.lane_width,
+                e.y(t, &g),
+                g.radius,
+                alpha(WHITE, 0.35),
+            )
         }
-        if let Some((bx, bt)) = e.act.as_ref().and_then(|a| a.boxed) {
+        if let Some((bx, bt)) = e.drag.as_ref().and_then(|a| a.boxed) {
             let by = e.y(bt, &g);
             p.outline(bx.min(x), by.min(y), (x - bx).abs(), (y - by).abs(), 0., 1., WHITE)
         }
         p.loud(
-            &format!("{}:{:05.2}", (e.cur / 60.) as u32, e.cur % 60.),
-            g.x0 + wide + 12.,
+            &format!("{}:{:05.2}", (e.cursor / 60.) as u32, e.cursor % 60.),
+            g.left + wide + 12.,
             g.line,
             18.,
             WHITE,
@@ -1453,7 +1483,7 @@ impl Core {
         // the whole song, start at the bottom
         let mut bins = [0f32; 150];
         for n in &e.notes {
-            bins[((n.t / e.length * 150.) as usize).min(149)] += 1.
+            bins[((n.time / e.length * 150.) as usize).min(149)] += 1.
         }
         let top = bins.iter().fold(8f32, |a, b| a.max(*b));
         p.rect(w - MAP, 0., MAP, h, PANEL);
@@ -1468,7 +1498,7 @@ impl Core {
                 )
             }
         }
-        p.rect(w - MAP, h - (e.cur / e.length) as f32 * h - 1., MAP, 3., WHITE);
+        p.rect(w - MAP, h - (e.cursor / e.length) as f32 * h - 1., MAP, 3., WHITE);
         self.compose_panel(p, h, dt, gz, max)
     }
 
@@ -1480,7 +1510,7 @@ impl Core {
         let third = (w - 12.) / 3.;
         let (say, playing, undo, redo) = {
             let e = self.compose.as_ref().unwrap();
-            (e.say.clone(), e.playing, !e.past.is_empty(), !e.future.is_empty())
+            (e.message.clone(), e.playing, !e.past.is_empty(), !e.future.is_empty())
         };
         if self.ui.button(p, x, 12., half, 42., "Back", false) {
             return self.compose_done();
@@ -1578,7 +1608,7 @@ impl Core {
             }
         }
         y += 86.;
-        let n = self.compose.as_ref().unwrap().sel.len();
+        let n = self.compose.as_ref().unwrap().selected.len();
         head(
             p,
             &mut y,
@@ -1684,7 +1714,7 @@ impl Core {
         y += 48.;
         let (own, i, count, bpm, at, names) = {
             let e = self.compose.as_ref().unwrap();
-            let i = e.seg(e.cur);
+            let i = e.seg(e.cursor);
             (
                 e.own_song || e.own_tempo,
                 i,
@@ -1732,7 +1762,7 @@ impl Core {
                     if !playing {
                         self.compose.as_mut().unwrap().taps.clear();
                         self.compose_play();
-                        self.compose.as_mut().unwrap().say = "Keep tapping this button on the beat.".into()
+                        self.compose.as_mut().unwrap().message = "Keep tapping this button on the beat.".into()
                     } else if let Some(t) = self.audio.at(Instant::now(), self.compose.as_ref().unwrap().rate) {
                         let t = t - self.cfg().offset / 1000.;
                         self.compose.as_mut().unwrap().tap(t)
@@ -1742,12 +1772,12 @@ impl Core {
             self.ui.button(p, x, y, half, 36., "Tap the beat", false);
             if self.ui.button(p, x + half + 6., y, half, 36., "Find it for me", false) {
                 if count > 1 {
-                    self.compose.as_mut().unwrap().say = "That only works with one tempo.".into()
+                    self.compose.as_mut().unwrap().message = "That only works with one tempo.".into()
                 } else if let Some(s) = self.pcm.clone() {
                     let (b, f) = find_beat(&s);
                     let e = self.compose.as_mut().unwrap();
                     if e.timing(b, f) {
-                        e.say = format!("Found {b} BPM. Check it with the metronome.")
+                        e.message = format!("Found {b} BPM. Check it with the metronome.")
                     }
                     self.compose_clicks()
                 }
@@ -1789,7 +1819,14 @@ impl Core {
         }
         y += 48.;
         if help {
-            for t in ["Your lane keys write a note at the line, or remove the one there. While the song plays, they record.", "Hold a lane key and scroll forward to make a hold.", "Mouse: click to add, drag to make a hold, drag a note to move it, right-click erases, Shift-drag selects.", "Scroll moves one step. With Ctrl it zooms, with Shift it changes scroll speed.", "Space plays. Left and Right change the snap. Page Up and Page Down move a bar.", "Ctrl+Z, Y, A, C, X and V work as usual. Ctrl+Enter tests from the line."] { for l in p.wrap(t, w, 13.5, false) { p.text(&l, x, y + 8., 13.5, false, SOFT, Align::Left); y += 19. } y += 7. }
+            for t in [
+                "Your lane keys write a note at the line, or remove the one there. While the song plays, they record.",
+                "Hold a lane key and scroll forward to make a hold.",
+                "Mouse: click to add, drag to make a hold, drag a note to move it, right-click erases, Shift-drag selects.",
+                "Scroll moves one step. With Ctrl it zooms, with Shift it changes scroll speed.",
+                "Space plays. Left and Right change the snap. Page Up and Page Down move a bar.",
+                "Ctrl+Z, Y, A, C, X and V work as usual. Ctrl+Enter tests from the line.",
+            ] { for l in p.wrap(t, w, 13.5, false) { p.text(&l, x, y + 8., 13.5, false, SOFT, Align::Left); y += 19. } y += 7. }
         }
         p.unclip();
         self.ui.x = was.0;
@@ -1807,12 +1844,16 @@ impl Core {
         format!(
             "{} notes, {} picked, line {:.3}, tempo {:?}, playing {}, \"{}\", first {:?}",
             e.notes.len(),
-            e.sel.len(),
-            e.cur,
+            e.selected.len(),
+            e.cursor,
             e.tempo.iter().map(|t| (t.at, t.bpm)).collect::<Vec<_>>(),
             e.playing,
-            e.say,
-            e.notes.iter().take(6).map(|n| (n.t, n.lane, n.end)).collect::<Vec<_>>()
+            e.message,
+            e.notes
+                .iter()
+                .take(6)
+                .map(|n| (n.time, n.lane, n.end))
+                .collect::<Vec<_>>()
         )
     }
 }

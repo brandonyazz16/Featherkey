@@ -1,4 +1,5 @@
-//! Turns every skin into one for osu!, Quaver and Etterna and opens it again. FK_SKIN_HOME needs skins in it, FK_SKIN_OUT keeps the files.
+//! Turns every skin into one for osu!, Quaver and Etterna and opens it again. FK_SKIN_HOME needs skins in it,
+//! FK_SKIN_OUT keeps the files.
 use featherkey::{
     forge::{self, To},
     skin::{self, Skin},
@@ -60,18 +61,21 @@ fn every_skin_for_every_game() {
                 });
             for keys in if game == To::Osu { vec![4, 5, 6] } else { vec![4] } {
                 let (x, y) = (
-                    skin::prepare(k, keys, &s.set.look_of(&format!("{}:{keys}", k.id), k.look(keys))),
+                    skin::prepare(k, keys, &s.settings.look_of(&format!("{}:{keys}", k.id), k.look(keys))),
                     skin::prepare(n, keys, &n.look(keys)),
                 );
                 for c in 0..keys {
                     let seen = |r: &skin::Ready, p: &skin::Part| {
                         p.has().map_or(false, |l| {
-                            !l[0].blank && r.images[l[0].tex as usize].levels[0].chunks_exact(4).any(|q| q[3] > 30)
+                            !l[0].blank
+                                && r.images[l[0].texture as usize].levels[0]
+                                    .chunks_exact(4)
+                                    .any(|q| q[3] > 30)
                         })
                     };
                     for (what, a, b) in [
                         ("note", &x.note[c][0], &y.note[c][0]),
-                        ("key", &x.key[c], &y.key[c]),
+                        ("key", &x.receptors[c], &y.receptors[c]),
                         ("body", &x.body[c], &y.body[c]),
                         ("tail", &x.tail[c], &y.tail[c]),
                     ] {

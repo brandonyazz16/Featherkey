@@ -1,4 +1,5 @@
-//! Every finished run keeps its details, also when an old best without any is in the way, and they are still there after a restart.
+//! Every finished run keeps its details, also when an old best without any is in the way, and they are still there
+//! after a restart.
 use featherkey::store::{Record, Store};
 #[test]
 fn details_are_kept() {
@@ -8,7 +9,7 @@ fn details_are_kept() {
     std::env::set_var("FEATHERKEY_HOME", &d);
     let run = |p: f64| Record {
         at: p,
-        p,
+        wife: p,
         rate: 1.,
         judge: 4,
         counts: [3, 0, 0, 0, 0, 1],
@@ -18,7 +19,7 @@ fn details_are_kept() {
     };
     let mut s = Store::open();
     let k = Store::key(&s.songs[0], 0);
-    s.set.best.insert(format!("{k}|1|4"), 99.);
+    s.settings.best.insert(format!("{k}|1|4"), 99.);
     s.finish(0, 0, &run(95.12345));
     for (p, want) in [
         (90., 95.12345),
@@ -31,9 +32,9 @@ fn details_are_kept() {
         let mut t = Store::open();
         let m = Default::default();
         let b = t.best_run(&k, m).expect("details");
-        assert_eq!(b.p, want);
+        assert_eq!(b.wife, want);
         assert_eq!((b.counts, b.hits.len()), ([3, 0, 0, 0, 0, 1], 2));
-        assert_eq!(t.run(&format!("{k}|last")).unwrap().p, p);
+        assert_eq!(t.run(&format!("{k}|last")).unwrap().wife, p);
         s = t
     }
 }
@@ -60,7 +61,7 @@ fn osu_accuracy() {
                         .map(|i| {
                             let t = 2. + i as f64 * 3.;
                             Note {
-                                t,
+                                time: t,
                                 lane: i % 4,
                                 end: if i % 3 == 0 { t + 0.5 * rate } else { 0. },
                             }
@@ -71,7 +72,7 @@ fn osu_accuracy() {
                         name: "x".into(),
                         notes: notes.clone(),
                         tempo: None,
-                        mine: false,
+                        editable: false,
                     };
                     let s = Song {
                         tempo: vec![Tempo {
@@ -114,23 +115,23 @@ fn osu_accuracy() {
                         } else {
                             0.
                         };
-                        r.update(n.t - 0.4 * rate);
+                        r.update(n.time - 0.4 * rate);
                         if miss {
-                            r.update(n.t + n.end.max(0.) - if n.end > 0. { n.t } else { 0. } + 0.4 * rate);
+                            r.update(n.time + n.end.max(0.) - if n.end > 0. { n.time } else { 0. } + 0.4 * rate);
                             continue;
                         }
-                        r.press(n.lane, n.t + h / 1000. * rate);
+                        r.press(n.lane, n.time + h / 1000. * rate);
                         if n.end == 0. {
                             pts += one;
-                            r.update(n.t + 0.2 * rate);
-                            r.release(n.lane, n.t + 0.2 * rate);
+                            r.update(n.time + 0.2 * rate);
+                            r.release(n.lane, n.time + 0.2 * rate);
                             continue;
                         }
-                        r.update(n.t + 0.2 * rate);
+                        r.update(n.time + 0.2 * rate);
                         if !rel {
                             if rnd() < 0.2 {
-                                r.release(n.lane, n.t + 0.2 * rate);
-                                r.update(n.t + 0.47 * rate)
+                                r.release(n.lane, n.time + 0.2 * rate);
+                                r.update(n.time + 0.47 * rate)
                             } else {
                                 pts += one;
                                 r.update(n.end + 0.01);
@@ -176,7 +177,7 @@ fn graph_counts_right() {
     let s = Store::open();
     let c = &s.songs[0].charts[0];
     let len = 79.;
-    assert!(c.notes.windows(2).all(|w| w[0].t <= w[1].t));
+    assert!(c.notes.windows(2).all(|w| w[0].time <= w[1].time));
     for rate in [0.5, 1., 1.6] {
         let l = c.busy(len, 300, rate);
         for (i, v) in l.iter().enumerate() {
@@ -185,7 +186,7 @@ fn graph_counts_right() {
                 *v as usize,
                 c.notes
                     .iter()
-                    .filter(|n| n.t >= t - rate / 2. && n.t < t + rate / 2.)
+                    .filter(|n| n.time >= t - rate / 2. && n.time < t + rate / 2.)
                     .count()
             )
         }

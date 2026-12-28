@@ -52,9 +52,9 @@ fn same_as_the_site() {
             o["judge"], o["rel"], o["rate"], o["mods"]
         );
         assert_eq!(r.counts.to_vec(), want, "{who}");
-        assert!((r.pts - o["pts"].as_f64().unwrap()).abs() < 1e-6, "{who} points");
+        assert!((r.points - o["pts"].as_f64().unwrap()).abs() < 1e-6, "{who} points");
         assert_eq!(r.drops as u64, o["drops"].as_u64().unwrap(), "{who}");
-        assert_eq!(r.max as u64, o["max"].as_u64().unwrap(), "{who}");
+        assert_eq!(r.best_combo as u64, o["max"].as_u64().unwrap(), "{who}");
         assert_eq!(r.hits.len() as u64, o["hits"].as_u64().unwrap());
         assert_eq!(r.tails.len() as u64, o["tails"].as_u64().unwrap());
         assert_eq!(r.failed.is_some(), !o["failed"].is_null());

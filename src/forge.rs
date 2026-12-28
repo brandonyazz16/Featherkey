@@ -36,16 +36,16 @@ impl Source {
             skin: s.clone(),
             looks: [4, 5, 6]
                 .iter()
-                .map(|&k| st.set.look_of(&format!("{}:{k}", s.id), s.look(k)))
+                .map(|&k| st.settings.look_of(&format!("{}:{k}", s.id), s.look(k)))
                 .collect(),
         }
     }
 }
 
 struct Side {
-    src: Source,
+    source: Source,
     slots: Slots,
-    set: Setup,
+    setup: Setup,
     look: Look,
     line: f32,
 }
@@ -65,7 +65,9 @@ impl Out {
         Ok(())
     }
 
-    /// Puts pictures in and returns the name to use in skin.ini. The same ones are only kept once. osu! never animates receptors and most of the stage and looks for a picture without a number there, so those get one too.
+    /// Puts pictures in and returns the name to use in skin.ini. The same ones are only kept once. osu! never
+    /// animates receptors and most of the stage and looks for a picture without a number there, so those get one
+    /// too.
     fn pictures(
         &mut self,
         src: &Source,
@@ -233,9 +235,9 @@ pub fn build(
                 Side {
                     slots: skin::dressed(&s.skin, k, &look),
                     line: 480. * (1. - look.line / 100.),
-                    set,
+                    setup: set,
                     look,
-                    src: s.clone(),
+                    source: s.clone(),
                 }
             })
         };
@@ -247,19 +249,19 @@ pub fn build(
         // the column, in osu!'s 480 units, and where a note touches down
         let sm = m.0.kind == Kind::Sm;
         let whole = m.1.lane;
-        let cw = whole * m.0.w / (m.0.w + m.0.sp);
+        let cw = whole * m.0.column / (m.0.column + m.0.spacing);
         let gap = whole - cw;
         let tall = |s: &Side| {
             s.slots
                 .iter()
                 .filter(|x| x.0.starts_with("note") && !x.0.contains(':'))
                 .find_map(|x| x.1.has())
-                .and_then(|l| skin::cut_out(&s.src.skin, &l[0]))
+                .and_then(|l| skin::cut_out(&s.source.skin, &l[0]))
                 .map_or(cw, |(_, w, h)| {
-                    if s.set.kind == Kind::Sm {
+                    if s.setup.kind == Kind::Sm {
                         h * cw / 64.
                     } else {
-                        h * s.set.high / w * cw / s.set.w
+                        h * s.setup.note_scale_width / w * cw / s.setup.column
                     }
                 })
         };
@@ -278,8 +280,8 @@ pub fn build(
             "BarlineHeight: 0".into(),
             "JudgementLine: 0".into(),
             format!("HitPosition: {hp:.0}"),
-            format!("KeysUnderNotes: {}", m.0.under as u8),
-            format!("UpsideDown: {}", m.1.up as u8),
+            format!("KeysUnderNotes: {}", m.0.keys_under_notes as u8),
+            format!("UpsideDown: {}", m.1.upscroll as u8),
         ];
         let put = |o: &mut Out,
                    l: &mut Vec<String>,
@@ -293,7 +295,7 @@ pub fn build(
             match s.slots.get(slot) {
                 Some(Slot::Has(v)) => {
                     let still = slot.starts_with("key") || matches!(slot, "left" | "right" | "hint");
-                    let n = o.pictures(&s.src, v, how, every, f, still)?;
+                    let n = o.pictures(&s.source, v, how, every, f, still)?;
                     l.push(format!("{to}: {}", n.replace('/', "\\")))
                 }
                 Some(Slot::Empty) => l.push(format!("{to}: fk\\none")),
@@ -310,20 +312,20 @@ pub fn build(
             ),
         ] {
             let Some(s) = side(part) else { continue };
-            let ratio = if s.set.kind == Kind::Sm {
+            let ratio = if s.setup.kind == Kind::Sm {
                 1.
             } else {
-                s.set.high / s.set.w
+                s.setup.note_scale_width / s.setup.column
             };
             for (slot, end, grp) in jobs {
                 let g = s.look.group(grp);
-                let z = g.s / 100.;
+                let z = g.size / 100.;
                 let stretch = if slot == "body" { 1. } else { ratio };
                 let head = s
                     .slots
                     .get("head0")
                     .and_then(|v| v.has())
-                    .and_then(|l| skin::cut_out(&s.src.skin, &l[0]))
+                    .and_then(|l| skin::cut_out(&s.source.skin, &l[0]))
                     .map_or(32., |x| x.2 / 2.); // a hold's body ends at the middle of its tail
                 for c in 0..k {
                     let to = format!("NoteImage{c}{end}");
@@ -331,7 +333,7 @@ pub fn build(
                         l.push(format!("{to}: fk\\none"));
                         continue;
                     }
-                    if s.set.kind == Kind::Sm {
+                    if s.setup.kind == Kind::Sm {
                         let f = |im: RgbaImage, w: f32, _h: f32| {
                             let q = im.width() as f32 / w;
                             let cv = (64. * q).round() as u32;
@@ -340,7 +342,7 @@ pub fn build(
                                 (im.height() as f32 * if slot == "body" { 1. } else { z }).round() as u32,
                             );
                             if slot == "tail" {
-                                let edge = if s.set.flip { 0 } else { im.height() - 1 };
+                                let edge = if s.setup.flip { 0 } else { im.height() - 1 };
                                 let solid = (0..im.width())
                                     .filter(|&x| im.get_pixel(x, edge)[3] > 0)
                                     .all(|x| im.get_pixel(x, edge)[3] > 235);
@@ -352,7 +354,7 @@ pub fn build(
                                     iw,
                                     ih,
                                     (cv as i64 - iw as i64) / 2,
-                                    if s.set.flip { more.max(0) } else { 0 },
+                                    if s.setup.flip { more.max(0) } else { 0 },
                                 );
                             }
                             let ch = if slot == "note" || slot == "head" {
@@ -419,17 +421,21 @@ pub fn build(
                 }
             }
             if part == "holds" {
-                l.push(format!("NoteBodyStyle: {}", s.set.body));
-                l.push(format!("NoteFlipWhenUpsideDownT: {}", s.set.flip as u8))
+                l.push(format!("NoteBodyStyle: {}", s.setup.body));
+                l.push(format!("NoteFlipWhenUpsideDownT: {}", s.setup.flip as u8))
             }
         }
         // receptors: osu! hangs them from the bottom of the screen
         if let Some(s) = side("keys") {
             let g = s.look.group("keys");
-            let u = cw / s.set.w.max(1.);
-            let osu = s.set.kind == Kind::Osu;
-            let raw =
-                osu && g.s == 100. && g.h == 100. && g.dy == 0. && s.set.hp == s.line && (cw - s.set.w).abs() < 0.01;
+            let u = cw / s.setup.column.max(1.);
+            let osu = s.setup.kind == Kind::Osu;
+            let raw = osu
+                && g.size == 100.
+                && g.height == 100.
+                && g.dy == 0.
+                && s.setup.hit_line == s.line
+                && (cw - s.setup.column).abs() < 0.01;
             let fix = if line_up {
                 aligned(&s, notes.as_ref(), k, cw, nh, hp)
             } else {
@@ -447,25 +453,25 @@ pub fn build(
                         continue;
                     }
                     let f = |im: RgbaImage, w: f32, h: f32| {
-                        let q = match s.set.kind {
+                        let q = match s.setup.kind {
                             Kind::Sm => (w * u, h * u),
                             Kind::Osu => (cw, h * 0.625 * u),
                             Kind::Quaver => (cw, h / w * cw),
                         };
                         let mid0 = hp - nh / 2.;
-                        let own = match s.set.kind {
+                        let own = match s.setup.kind {
                             Kind::Sm => mid0 - q.1 / 2.,
-                            Kind::Osu => hp + (480. - s.set.hp) * u - q.1,
-                            Kind::Quaver => hp - s.set.hpo * u,
+                            Kind::Osu => hp + (480. - s.setup.hit_line) * u - q.1,
+                            Kind::Quaver => hp - s.setup.hit_offset * u,
                         };
-                        let v = g.s * g.h / 1e4;
+                        let v = g.size * g.height / 1e4;
                         let (rh, top) = if let Some((t, m)) = fix {
                             (q.1 * t * v, m - q.1 * t * v * key_mid(&im))
                         } else {
                             (q.1 * v, mid0 + (own - mid0) * v)
                         };
                         let top = top + g.dy * u;
-                        let rw = q.0 * g.s / 100.;
+                        let rw = q.0 * g.size / 100.;
                         let px = im.width() as f32 / q.0.max(1.);
                         let py = 3.2;
                         let ch = ((480. - top) * py).round().max(1.);
@@ -486,7 +492,7 @@ pub fn build(
                         &s,
                         &format!("{slot}{c}"),
                         &to,
-                        &format!("key{cw}{hp}{nh}{}{}{}{fix:?}", g.s, g.h, g.dy),
+                        &format!("key{cw}{hp}{nh}{}{}{}{fix:?}", g.size, g.height, g.dy),
                         1,
                         Some(&f),
                     )?
@@ -510,11 +516,11 @@ pub fn build(
                     l.push(format!("{to}: fk\\none"));
                     continue;
                 }
-                if s.set.kind == Kind::Osu {
+                if s.setup.kind == Kind::Osu {
                     put(&mut o, &mut l, &s, slot, to, "raw", 1, None)?;
                     continue;
                 }
-                let qv = s.set.kind == Kind::Quaver;
+                let qv = s.setup.kind == Kind::Quaver;
                 let wide = whole * k as f32;
                 let f = |im: RgbaImage, w: f32, h: f32| {
                     let px = 3.2;
@@ -535,7 +541,11 @@ pub fn build(
                             onto(&im, iw, if qv { ih * 2 } else { ih }, iw, ih, 0, 0)
                         }
                         "light" => {
-                            let ih = if qv { h / w * cw * s.set.ls } else { h * 0.625 };
+                            let ih = if qv {
+                                h / w * cw * s.setup.light_scale
+                            } else {
+                                h * 0.625
+                            };
                             let (iw, ih) = ((cw * px) as u32, (ih * px).max(1.) as u32);
                             onto(&im, iw, ih, iw, ih, 0, 0)
                         }
@@ -546,20 +556,22 @@ pub fn build(
             }
             l.push(format!(
                 "LightPosition: {:.0}",
-                if s.set.kind == Kind::Quaver {
-                    hp - s.set.hpo - s.set.lo
+                if s.setup.kind == Kind::Quaver {
+                    hp - s.setup.hit_offset - s.setup.light_offset
                 } else {
-                    hp + s.set.lp - s.set.hp
+                    hp + s.setup.light_line - s.setup.hit_line
                 }
                 .clamp(1., 480.)
             ));
             for c in 0..k {
-                let t = s.set.tint[c].map(|v| (v * 255.).round() as u8);
+                let t = s.setup.tint[c].map(|v| (v * 255.).round() as u8);
                 l.push(format!("ColourLight{}: {},{},{}", c + 1, t[0], t[1], t[2]))
             }
         }
         {
-            let (bg, a) = side("stage").map_or((m.1.bg, m.0.bga), |s| (s.look.bg, s.set.bga));
+            let (bg, a) = side("stage").map_or((m.1.lane_color, m.0.back_alpha), |s| {
+                (s.look.lane_color, s.setup.back_alpha)
+            });
             for c in 0..k {
                 l.push(format!(
                     "Colour{}: {},{},{},{}",
@@ -574,9 +586,17 @@ pub fn build(
         match side("flash") {
             Some(s) => {
                 let off = s.look.group("flash").off;
-                let z = s.look.group("flash").s / 100.;
-                let fw = match s.set.kind {
-                    Kind::Osu => (if s.set.fw > 0. { s.set.fw } else { s.set.w }) * cw / s.set.w.max(1.) * z,
+                let z = s.look.group("flash").size / 100.;
+                let fw = match s.setup.kind {
+                    Kind::Osu => {
+                        (if s.setup.flash_width > 0. {
+                            s.setup.flash_width
+                        } else {
+                            s.setup.column
+                        }) * cw
+                            / s.setup.column.max(1.)
+                            * z
+                    }
                     _ => 30.,
                 };
                 for (slot, to) in [("flashn", "LightingN"), ("flashl", "LightingL")] {
@@ -585,14 +605,14 @@ pub fn build(
                         l.push(format!("{to}: fk\\none"));
                         continue;
                     }
-                    if s.set.kind == Kind::Osu {
+                    if s.setup.kind == Kind::Osu {
                         put(&mut o, &mut l, &s, slot, to, "raw", 1, None)?;
                         continue;
                     }
-                    let qv = s.set.kind == Kind::Quaver;
+                    let qv = s.setup.kind == Kind::Quaver;
                     let f = |im: RgbaImage, w: f32, h: f32| {
                         let v = z * if qv {
-                            s.set.hls[(slot == "flashl") as usize] * 480. / 1080.
+                            s.setup.flash_scale[(slot == "flashl") as usize] * 480. / 1080.
                         } else {
                             cw / 64.
                         };
@@ -601,7 +621,7 @@ pub fn build(
                             ((h * v / 0.625 * 2.).round() as u32).max(1),
                         );
                         let down = if qv {
-                            ((cw / 2. - s.set.hpo) / 0.625 * 2.).round() as i64
+                            ((cw / 2. - s.setup.hit_offset) / 0.625 * 2.).round() as i64
                         } else {
                             (-(nh / 2.) / 0.625 * 2.).round() as i64
                         };
@@ -641,9 +661,9 @@ pub fn build(
                 ("50", "Hit50"),
                 ("0", "Hit0"),
             ] {
-                if s.set.jh > 0. {
+                if s.setup.judge_height > 0. {
                     let f = |im: RgbaImage, w: f32, h: f32| {
-                        let ih = (s.set.jh * 480. / 0.625 * 2.).max(2.);
+                        let ih = (s.setup.judge_height * 480. / 0.625 * 2.).max(2.);
                         let iw = (w / h * ih).round() as u32;
                         soft(&im, iw.clamp(1, 4096), (ih as u32).min(4096))
                     };
@@ -670,10 +690,10 @@ pub fn build(
                     for (i, end) in all {
                         if let Some(Slot::Has(v)) = s.slots.get(&format!("{n}{i}")) {
                             let x = &v[0];
-                            let small = s.set.kind == Kind::Osu;
+                            let small = s.setup.kind == Kind::Osu;
                             let (b, e, sharp) = if small && x.rows == 0 {
                                 (
-                                    s.src
+                                    s.source
                                         .skin
                                         .path(&x.file)
                                         .and_then(|p| fs::read(p).ok())
@@ -682,7 +702,7 @@ pub fn build(
                                     x.file.contains("@2x."),
                                 )
                             } else {
-                                let Some((im, w, h)) = skin::cut_out(&s.src.skin, x) else {
+                                let Some((im, w, h)) = skin::cut_out(&s.source.skin, x) else {
                                     continue;
                                 };
                                 let im = soft(&im, ((w / h * 88.).round() as u32).clamp(1, 1024), 88);
@@ -700,7 +720,10 @@ pub fn build(
                     }
                     if any {
                         fonts.push(format!("{tag}Prefix: fk\\{n}"));
-                        fonts.push(format!("{tag}Overlap: {:.0}", s.set.over[(n == "score") as usize]))
+                        fonts.push(format!(
+                            "{tag}Overlap: {:.0}",
+                            s.setup.number_overlap[(n == "score") as usize]
+                        ))
                     }
                 }
             }
@@ -710,7 +733,7 @@ pub fn build(
                 if !s.look.group("snd").off {
                     for (slot, to) in [("sndhit", "normal-hitnormal"), ("sndbreak", "combobreak")] {
                         if let Some(Slot::Has(v)) = s.slots.get(slot) {
-                            if let Some(b) = s.src.skin.path(&v[0].file).and_then(|p| fs::read(p).ok()) {
+                            if let Some(b) = s.source.skin.path(&v[0].file).and_then(|p| fs::read(p).ok()) {
                                 o.add(&format!("{to}.{}", v[0].file.rsplit('.').next().unwrap_or("wav")), &b)?
                             }
                         }
@@ -727,7 +750,14 @@ pub fn build(
     }
     let ini = ini.join("\r\n") + "\r\n";
     let files: Vec<_> = o.files.iter().map(|f| json!([f.0, f.1])).collect();
-    fs::write(dir.join("skin.json"), json!({ "v": 2, "meta": { "id": id, "name": name, "kind": "", "ini": ini, "texts": {}, "dims": o.dims, "total": files.len() }, "files": files }).to_string()).map_err(|e| e.to_string())
+    fs::write(
+        dir.join("skin.json"),
+        json!({
+            "v": 2,
+            "meta": { "id": id, "name": name, "kind": "", "ini": ini, "texts": {}, "dims": o.dims, "total": files.len() },
+            "files": files,
+        }).to_string(),
+    ).map_err(|e| e.to_string())
 }
 
 /// The middle of what you can see of a picture, from 0 to 1.
@@ -747,7 +777,7 @@ fn aligned(s: &Side, notes: Option<&Side>, k: usize, cw: f32, nh: f32, hp: f32) 
         x.slots
             .get(j)
             .and_then(|v| v.has())
-            .and_then(|l| skin::cut_out(&x.src.skin, &l[0]))
+            .and_then(|l| skin::cut_out(&x.source.skin, &l[0]))
     };
     let _ = k;
     let (ni, nw, nhh) = first(n, "note0")?;
@@ -773,11 +803,11 @@ fn aligned(s: &Side, notes: Option<&Side>, k: usize, cw: f32, nh: f32, hp: f32) 
         })
     };
     let (a, b) = (edge(&ni)?, edge(&ki)?);
-    let size = |x: &Side, w: f32, h: f32, key: bool| match (x.set.kind, key) {
+    let size = |x: &Side, w: f32, h: f32, key: bool| match (x.setup.kind, key) {
         (Kind::Sm, _) => (w * cw / 64., h * cw / 64.),
-        (Kind::Osu, true) => (cw, h * 0.625 * cw / x.set.w),
+        (Kind::Osu, true) => (cw, h * 0.625 * cw / x.setup.column),
         (Kind::Quaver, true) => (cw, h / w * cw),
-        _ => (cw, h * x.set.high / x.set.w / w * cw),
+        _ => (cw, h * x.setup.note_scale_width / x.setup.column / w * cw),
     };
     let (ns, ks) = (size(n, nw, nhh, false), size(s, kw, khh, true));
     let vis = |e: &[f32; 4], s: (f32, f32)| ((e[2] - e[0]) * s.0, (e[3] - e[1]) * s.1);
@@ -866,7 +896,8 @@ impl To {
     }
 }
 
-/// One skin for any of the games, whatever game it came from, with your changes in it. It becomes an osu! skin first, so the other two only have one kind of skin to start from.
+/// One skin for any of the games, whatever game it came from, with your changes in it. It becomes an osu! skin
+/// first, so the other two only have one kind of skin to start from.
 pub fn export(st: &Store, s: &Arc<Skin>, game: To, to: &Path) -> Result<(), String> {
     if game == To::AsItWas && !(s.kind == Kind::Osu && s.made_here()) {
         return pack(s, to);
@@ -874,7 +905,7 @@ pub fn export(st: &Store, s: &Arc<Skin>, game: To, to: &Path) -> Result<(), Stri
     let d = st.dir.join("making").join("export");
     let one = Source::new(st, s);
     let pick: HashMap<_, _> = PARTS.iter().map(|p| (p.0, one.clone())).collect();
-    build(&d, "skin:export", &s.name, &pick, st.set.fit)?;
+    build(&d, "skin:export", &s.name, &pick, st.settings.line_up)?;
     let k = Skin::open(d.clone()).ok_or("The skin could not be built.")?;
     let r = match game {
         To::Quaver => for_quaver(&k, &one.looks[0], to),
@@ -909,14 +940,14 @@ fn png(im: &RgbaImage) -> Result<Vec<u8>, String> {
 
 /// An osu! skin laid out in its own 480 units, for turning into another game's. The bottom of a note touches `hp`.
 struct Flat<'a> {
-    s: &'a Skin,
+    skin: &'a Skin,
     slots: Slots,
     set: Setup,
     look: Look,
-    w: f32,
+    column: f32,
     whole: f32,
-    hp: f32,
-    nh: f32,
+    hit_line: f32,
+    note_height: f32,
 }
 
 type Cut = (RgbaImage, f32, f32);
@@ -924,25 +955,25 @@ type Cut = (RgbaImage, f32, f32);
 impl<'a> Flat<'a> {
     fn new(s: &'a Skin, k: usize) -> Flat<'a> {
         let (slots, set, look) = (s.slots(k), s.setup(k), s.look(k));
-        let (w, whole, hp) = (set.w, set.w + set.sp, 480. * (1. - look.line / 100.));
+        let (w, whole, hp) = (set.column, set.column + set.spacing, 480. * (1. - look.line / 100.));
         let mut f = Flat {
-            s,
+            skin: s,
             slots,
             set,
             look,
-            w,
+            column: w,
             whole,
-            hp,
-            nh: w,
+            hit_line: hp,
+            note_height: w,
         };
-        f.nh = f.tall("note0").unwrap_or(w).clamp(2., 480.);
+        f.note_height = f.tall("note0").unwrap_or(w).clamp(2., 480.);
         f
     }
 
     fn all(&self, slot: &str) -> Vec<Cut> {
         self.slots.get(slot).and_then(|x| x.has()).map_or(vec![], |l| {
             l.iter()
-                .filter_map(|x| skin::cut_out(self.s, x))
+                .filter_map(|x| skin::cut_out(self.skin, x))
                 .filter(|c| c.0.width() * c.0.height() > 4)
                 .collect()
         })
@@ -954,7 +985,7 @@ impl<'a> Flat<'a> {
 
     /// How high a note, head or tail is.
     fn tall(&self, slot: &str) -> Option<f32> {
-        self.first(slot).map(|c| c.2 * self.set.high / c.1)
+        self.first(slot).map(|c| c.2 * self.set.note_scale_width / c.1)
     }
 
     /// The piece of a hold's body that repeats, one column wide and one high.
@@ -969,14 +1000,15 @@ impl<'a> Flat<'a> {
         Some(imageops::crop_imm(&im, 0, (ih - q) / 2, iw, q).to_image())
     }
 
-    /// The end of a hold, pointing up, with its bottom where a note's would be, and how high it is. The body stops half a note above that. Some skins draw the end into a very long body; then it is cut out of there.
+    /// The end of a hold, pointing up, with its bottom where a note's would be, and how high it is. The body stops
+    /// half a note above that. Some skins draw the end into a very long body; then it is cut out of there.
     fn end(&self, c: usize) -> Option<(RgbaImage, f32)> {
         if let Some((mut im, w, h)) = self.first(&format!("tail{c}")) {
             if self.set.flip {
                 imageops::flip_vertical_in_place(&mut im)
             }
             if rows(&im).is_some() {
-                return Some((im, h * self.set.high / w));
+                return Some((im, h * self.set.note_scale_width / w));
             }
         }
         let (im, w, h) = self.first(&format!("body{c}"))?;
@@ -993,11 +1025,11 @@ impl<'a> Flat<'a> {
         if wide(top) > wide(top + part) * 0.9 {
             return None;
         }
-        let q = iw as f32 / self.w;
-        let below = (self.nh / 2. * q).round() as u32;
+        let q = iw as f32 / self.column;
+        let below = (self.note_height / 2. * q).round() as u32;
         let mut o = RgbaImage::new(iw, below + part);
         imageops::replace(&mut o, &imageops::crop_imm(&im, 0, top, iw, part).to_image(), 0, 0);
-        Some((o, self.nh / 2. + self.w / 2.))
+        Some((o, self.note_height / 2. + self.column / 2.))
     }
 
     /// A receptor and where its top is.
@@ -1034,23 +1066,23 @@ fn rows(im: &RgbaImage) -> Option<(f32, f32)> {
 
 /// An empty picture to put others on, measured in units with `q` pixels each.
 struct Board {
-    im: RgbaImage,
-    q: f32,
+    picture: RgbaImage,
+    pixels_per_unit: f32,
 }
 
 impl Board {
     fn new(w: f32, h: f32, q: f32) -> Board {
         Board {
-            im: RgbaImage::new(
+            picture: RgbaImage::new(
                 ((w * q).round() as u32).clamp(1, 4096),
                 ((h * q).round() as u32).clamp(1, 4096),
             ),
-            q,
+            pixels_per_unit: q,
         }
     }
 
     fn put(mut self, im: &RgbaImage, x: f32, y: f32, w: f32, h: f32, flip: bool) -> Board {
-        let q = self.q;
+        let q = self.pixels_per_unit;
         let (a, b) = (
             ((w * q).round() as u32).clamp(1, 4096),
             ((h * q).round() as u32).clamp(1, 16000),
@@ -1063,7 +1095,7 @@ impl Board {
         if flip {
             imageops::flip_vertical_in_place(&mut i)
         }
-        imageops::overlay(&mut self.im, &i, (x * q).round() as i64, (y * q).round() as i64);
+        imageops::overlay(&mut self.picture, &i, (x * q).round() as i64, (y * q).round() as i64);
         self
     }
 }
@@ -1076,10 +1108,10 @@ fn for_quaver(s: &Skin, look: &Look, to: &Path) -> Result<(), String> {
     let mut o: Vec<(String, Vec<u8>)> = vec![];
     let one = png(&RgbaImage::new(1, 1))?;
     let n = |v: f32| (v * px).round();
-    let col = n(f.w).max(1.);
+    let col = n(f.column).max(1.);
     let mut ini = vec![
         format!("ColumnSize = {col}"),
-        format!("NotePadding = {}", n(f.whole - f.w)),
+        format!("NotePadding = {}", n(f.whole - f.column)),
         "WidthForNoteHeightScale = 0".into(),
         "DefaultSkin = Circles".into(),
         "ColorObjectsBySnapDistance = False".into(),
@@ -1088,7 +1120,7 @@ fn for_quaver(s: &Skin, look: &Look, to: &Path) -> Result<(), String> {
         "FlipNoteEndImagesOnUpscroll = True".into(),
         format!(
             "ReceptorsOverHitObjects = {}",
-            if f.set.under { "False" } else { "True" }
+            if f.set.keys_under_notes { "False" } else { "True" }
         ),
     ];
     let mut ends = false;
@@ -1098,8 +1130,8 @@ fn for_quaver(s: &Skin, look: &Look, to: &Path) -> Result<(), String> {
         for (j, name) in [("note", "note-hitobject"), ("head", "note-holdhitobject")] {
             let b = match f.first(&format!("{j}{c}")) {
                 Some((im, w, h)) => {
-                    let t = h * f.set.high / w;
-                    png(&Board::new(f.w, t, q).put(&im, 0., 0., f.w, t, false).im)?
+                    let t = h * f.set.note_scale_width / w;
+                    png(&Board::new(f.column, t, q).put(&im, 0., 0., f.column, t, false).picture)?
                 }
                 None => one.clone(),
             };
@@ -1108,7 +1140,9 @@ fn for_quaver(s: &Skin, look: &Look, to: &Path) -> Result<(), String> {
         put(
             format!("HitObjects/note-holdbody-{l}"),
             match f.body(c) {
-                Some(im) => png(&Board::new(f.w, f.w, q).put(&im, 0., 0., f.w, f.w, false).im)?,
+                Some(im) => png(&Board::new(f.column, f.column, q)
+                    .put(&im, 0., 0., f.column, f.column, false)
+                    .picture)?,
                 None => one.clone(),
             },
         );
@@ -1116,30 +1150,34 @@ fn for_quaver(s: &Skin, look: &Look, to: &Path) -> Result<(), String> {
         let end = match f.end(c) {
             Some((im, t)) => {
                 let a = rows(&im).map_or(0., |x| x.0) * t;
-                let high = (t - a + 0.5).max(f.nh);
+                let high = (t - a + 0.5).max(f.note_height);
                 ends = true;
-                png(&Board::new(f.w, high, q).put(&im, 0., high - t, f.w, t, false).im)?
+                png(&Board::new(f.column, high, q)
+                    .put(&im, 0., high - t, f.column, t, false)
+                    .picture)?
             }
             None => one.clone(),
         };
         put(format!("HitObjects/note-holdend-{l}"), end);
     }
     ini.push(format!("DrawLongNoteEnd = {}", if ends { "True" } else { "False" }));
-    let (a, b) = f.keys(4).unwrap_or((f.hp - f.nh, f.hp));
+    let (a, b) = f.keys(4).unwrap_or((f.hit_line - f.note_height, f.hit_line));
     let b = b.max(a + 1.);
     for c in 0..4 {
         for (j, name) in [("key", "up"), ("keyd", "down")] {
             let im = f.key(&format!("{j}{c}"));
             let b = match im {
-                Some((im, top, full)) => png(&Board::new(f.w, b - a, q).put(&im, 0., top - a, f.w, full, false).im)?,
+                Some((im, top, full)) => png(&Board::new(f.column, b - a, q)
+                    .put(&im, 0., top - a, f.column, full, false)
+                    .picture)?,
                 None => one.clone(),
             };
             o.push((format!("4k/Receptors/receptor-{name}-{}.png", c + 1), b))
         }
     }
-    let drawn = col * (((b - a) * q).round().max(1.) / (f.w * q).round().max(1.));
+    let drawn = col * (((b - a) * q).round().max(1.) / (f.column * q).round().max(1.));
     let below = (1080. - n(b)).round();
-    let hit = f.hp * px;
+    let hit = f.hit_line * px;
     ini.push(format!("ReceptorPosOffsetY = {below}"));
     let hpo = (hit - (1080. - below - drawn)).round();
     ini.push(format!("HitPosOffsetY = {hpo}"));
@@ -1158,19 +1196,21 @@ fn for_quaver(s: &Skin, look: &Look, to: &Path) -> Result<(), String> {
         match f.first("hint") {
             Some((im, _, h)) => {
                 let (w, h) = (f.whole * 4., h * 0.625);
-                png(&Board::new(w, (h / 2.).max(1.), px).put(&im, 0., 0., w, h, false).im)?
+                png(&Board::new(w, (h / 2.).max(1.), px)
+                    .put(&im, 0., 0., w, h, false)
+                    .picture)?
             }
             None => one.clone(),
         },
     ));
     o.push(("4k/Stage/stage-distant-overlay.png".into(), one.clone()));
     {
-        let g = f.look.bg;
+        let g = f.look.lane_color;
         o.push((
             "4k/Stage/stage-bgmask.png".into(),
             png(&RgbaImage::from_pixel(32, 32, image::Rgba([g[0], g[1], g[2], 255])))?,
         ));
-        ini.push(format!("BgMaskAlpha = {}", short(f.set.bga)));
+        ini.push(format!("BgMaskAlpha = {}", short(f.set.back_alpha)));
         ini.push("BgMaskPadding = 0".into())
     }
     o.push((
@@ -1178,13 +1218,16 @@ fn for_quaver(s: &Skin, look: &Look, to: &Path) -> Result<(), String> {
         match f.first("light") {
             Some((im, _, h)) => {
                 let h = (h * 0.625).min(480.);
-                png(&Board::new(f.w, h, 2.).put(&im, 0., 0., f.w, h, false).im)?
+                png(&Board::new(f.column, h, 2.).put(&im, 0., 0., f.column, h, false).picture)?
             }
             None => one.clone(),
         },
     ));
     ini.push("ColumnLightingScale = 1".into());
-    ini.push(format!("ColumnLightingOffsetY = {}", n(f.hp - f.set.lp - hpo)));
+    ini.push(format!(
+        "ColumnLightingOffsetY = {}",
+        n(f.hit_line - f.set.light_line - hpo)
+    ));
     for c in 0..4 {
         let t = f.set.tint[c].map(|v| (v * 255.).round());
         ini.push(format!("ColumnColor{} = {},{},{}", c + 1, t[0], t[1], t[2]))
@@ -1201,9 +1244,14 @@ fn for_quaver(s: &Skin, look: &Look, to: &Path) -> Result<(), String> {
             ini.push(format!("{key}Scale = 0"));
             continue;
         }
-        let v = if f.set.fw > 0. { f.set.fw } else { f.set.w } / 30. * 0.625;
+        let v = if f.set.flash_width > 0. {
+            f.set.flash_width
+        } else {
+            f.set.column
+        } / 30.
+            * 0.625;
         let (mw, mh) = l.iter().fold((1f32, 1f32), |a, x| (a.0.max(x.1), a.1.max(x.2)));
-        let down = hpo - f.w / 2.;
+        let down = hpo - f.column / 2.;
         let (w, h) = (mw * v, mh * v + 2. * down.abs());
         let step = l.len().div_ceil(16);
         let l: Vec<&Cut> = l.iter().step_by(step).collect();
@@ -1212,7 +1260,7 @@ fn for_quaver(s: &Skin, look: &Look, to: &Path) -> Result<(), String> {
         let mut sheet = RgbaImage::new(cw * l.len() as u32, ch);
         for (i, (im, iw, ih)) in l.iter().enumerate() {
             let b = Board::new(w, h, q).put(im, (w - iw * v) / 2., (h - ih * v) / 2. + down, iw * v, ih * v, false);
-            imageops::replace(&mut sheet, &b.im, (cw * i as u32) as i64, 0)
+            imageops::replace(&mut sheet, &b.picture, (cw * i as u32) as i64, 0)
         }
         o.push((format!("4k/Lighting/{name}@1x{}.png", l.len()), png(&sheet)?));
         ini.push(format!("{key}Scale = {:.0}", 100. * px / q));
@@ -1236,7 +1284,9 @@ fn for_quaver(s: &Skin, look: &Look, to: &Path) -> Result<(), String> {
                 let q = (im.width() as f32 / w).clamp(1., 4.);
                 o.push((
                     format!("Judgements/judge-{name}.png"),
-                    png(&Board::new(*w, high, q).put(im, 0., (high - h) / 2., *w, *h, false).im)?,
+                    png(&Board::new(*w, high, q)
+                        .put(im, 0., (high - h) / 2., *w, *h, false)
+                        .picture)?,
                 ))
             }
             None if high > 0. => o.push((format!("Judgements/judge-{name}.png"), one.clone())),
@@ -1248,10 +1298,16 @@ fn for_quaver(s: &Skin, look: &Look, to: &Path) -> Result<(), String> {
     }
     ini.push(format!("JudgementBurstPosY = {:.0}", (look.judge.y - 0.5) * 1080.));
     for (j, over, key, on, ends) in [
-        ("combo", f.set.over[0], "ComboDisplayScale", look.combo.on, vec![]),
+        (
+            "combo",
+            f.set.number_overlap[0],
+            "ComboDisplayScale",
+            look.combo.on,
+            vec![],
+        ),
         (
             "score",
-            f.set.over[1],
+            f.set.number_overlap[1],
             "AccuracyDisplayScale",
             look.score.on,
             vec![(".", "decimal"), ("%", "percent")],
@@ -1307,7 +1363,7 @@ fn for_quaver(s: &Skin, look: &Look, to: &Path) -> Result<(), String> {
                         *h,
                         false,
                     )
-                    .im)?,
+                    .picture)?,
             ))
         }
         ini.push(format!(
@@ -1341,7 +1397,8 @@ fn for_quaver(s: &Skin, look: &Look, to: &Path) -> Result<(), String> {
     write_zip(to, &o)
 }
 
-/// Etterna's lanes are 64 wide and everything sits on the middle of the receptor. Its skins are small programs; this one only says which picture goes where.
+/// Etterna's lanes are 64 wide and everything sits on the middle of the receptor. Its skins are small programs; this
+/// one only says which picture goes where.
 fn for_etterna(s: &Skin, to: &Path) -> Result<(), String> {
     let top = crate::export::file_safe(&s.name);
     let mut o: Vec<(String, Vec<u8>)> = vec![];
@@ -1358,14 +1415,14 @@ fn for_etterna(s: &Skin, to: &Path) -> Result<(), String> {
         (&six, 4, "UpRight"),
     ] {
         let e = 64. / f.whole;
-        let (w, x) = (f.w * e, (64. - f.w * e) / 2.);
+        let (w, x) = (f.column * e, (64. - f.column * e) / 2.);
         let mut put = |n: String, h: f32, b: &RgbaImage| -> Result<(), String> {
             o.push((format!("{top}/{n} 1x1 (res 64x{h:.0}).png"), png(b)?));
             Ok(())
         };
         for (j, name) in [("note", "Tap Note"), ("head", "Hold Head")] {
             let c = f.first(&format!("{j}{c}"));
-            let t = c.as_ref().map_or(1., |(_, w, h)| h * f.set.high / w * e);
+            let t = c.as_ref().map_or(1., |(_, w, h)| h * f.set.note_scale_width / w * e);
             let high = (t.max(64.) / 2.).ceil() * 2.;
             let b = Board::new(64., high, q);
             put(
@@ -1375,10 +1432,11 @@ fn for_etterna(s: &Skin, to: &Path) -> Result<(), String> {
                     Some((im, _, _)) => b.put(im, x, (high - t) / 2., w, t, false),
                     None => b,
                 }
-                .im,
+                .picture,
             )?
         }
-        // a hold runs down: the body, then an end that reaches from half a lane before its middle to half a lane past it
+        // a hold runs down: the body, then an end that reaches from half a lane before its middle to half a lane
+        // past it
         let body = f.body(c);
         let b = Board::new(64., 64., q);
         put(
@@ -1388,10 +1446,10 @@ fn for_etterna(s: &Skin, to: &Path) -> Result<(), String> {
                 Some(im) => b.put(im, x, 0., w, 64., false),
                 None => b,
             }
-            .im,
+            .picture,
         )?;
         let mut b = Board::new(64., 64., q);
-        let half = f.nh * e / 2.;
+        let half = f.note_height * e / 2.;
         if let Some((im, t)) = f.end(c) {
             let t = t * e;
             if let Some(im) = &body {
@@ -1409,8 +1467,8 @@ fn for_etterna(s: &Skin, to: &Path) -> Result<(), String> {
                 false,
             )
         }
-        put(format!("{dir} Hold BottomCap Active"), 64., &b.im)?;
-        let mid = f.hp - f.nh / 2.;
+        put(format!("{dir} Hold BottomCap Active"), 64., &b.picture)?;
+        let mid = f.hit_line - f.note_height / 2.;
         let reach = f
             .keys(if f.whole == four.whole && std::ptr::eq(f, &four) {
                 4
@@ -1429,10 +1487,13 @@ fn for_etterna(s: &Skin, to: &Path) -> Result<(), String> {
                     Some((im, top, full)) => b.put(&im, x, high / 2. + (top - mid) * e, w, full * e, false),
                     None => b,
                 }
-                .im,
+                .picture,
             )?
         }
-        o.push((format!("{top}/{dir} Receptor.lua"), format!("return Def.ActorFrame {{\r\n\tDef.Sprite {{\r\n\t\tTexture = NOTESKIN:GetPath(\"_{dir}\", \"Go Receptor\"),\r\n\t\tInitCommand = function(self) self:visible(true) end,\r\n\t\tPressCommand = function(self) self:visible(false) end,\r\n\t\tLiftCommand = function(self) self:visible(true) end\r\n\t}},\r\n\tDef.Sprite {{\r\n\t\tTexture = NOTESKIN:GetPath(\"_{dir}\", \"Press Receptor\"),\r\n\t\tInitCommand = function(self) self:visible(false) end,\r\n\t\tPressCommand = function(self) self:visible(true) end,\r\n\t\tLiftCommand = function(self) self:visible(false) end\r\n\t}}\r\n}}\r\n").into_bytes()));
+        o.push((
+            format!("{top}/{dir} Receptor.lua"),
+            format!("return Def.ActorFrame {{\r\n\tDef.Sprite {{\r\n\t\tTexture = NOTESKIN:GetPath(\"_{dir}\", \"Go Receptor\"),\r\n\t\tInitCommand = function(self) self:visible(true) end,\r\n\t\tPressCommand = function(self) self:visible(false) end,\r\n\t\tLiftCommand = function(self) self:visible(true) end\r\n\t}},\r\n\tDef.Sprite {{\r\n\t\tTexture = NOTESKIN:GetPath(\"_{dir}\", \"Press Receptor\"),\r\n\t\tInitCommand = function(self) self:visible(false) end,\r\n\t\tPressCommand = function(self) self:visible(true) end,\r\n\t\tLiftCommand = function(self) self:visible(false) end\r\n\t}}\r\n}}\r\n").into_bytes(),
+        ));
     }
     for (j, name) in [("flashn", "Tap Explosion Bright"), ("flashl", "Hold Explosion")] {
         let l = four.all(j);
@@ -1444,9 +1505,16 @@ fn for_etterna(s: &Skin, to: &Path) -> Result<(), String> {
         let Some((im, w, h)) = l.iter().filter(|c| rows(&c.0).is_some()).max_by_key(|c| bright(c)) else {
             continue;
         };
-        let v = if four.set.fw > 0. { four.set.fw } else { four.set.w } / 30. * 0.625 * 64. / four.whole;
+        let v = if four.set.flash_width > 0. {
+            four.set.flash_width
+        } else {
+            four.set.column
+        } / 30.
+            * 0.625
+            * 64.
+            / four.whole;
         let (w, h) = ((w * v).ceil().clamp(2., 512.), (h * v).ceil().clamp(2., 512.));
-        let low = (four.nh * 64. / four.whole).round(); /* osu! has its middle on the hit line, half a note further down */
+        let low = (four.note_height * 64. / four.whole).round(); /* osu! has its middle on the hit line, half a note further down */
         if j == "flashn" {
             flash = true
         } else {
@@ -1454,7 +1522,7 @@ fn for_etterna(s: &Skin, to: &Path) -> Result<(), String> {
         }
         o.push((
             format!("{top}/Down {name} 1x1 (res {w:.0}x{:.0}).png", h + low),
-            png(&Board::new(w, h + low, 2.).put(im, 0., low, w, h, false).im)?,
+            png(&Board::new(w, h + low, 2.).put(im, 0., low, w, h, false).picture)?,
         ))
     }
     o.push((
@@ -1528,7 +1596,8 @@ end
 
 return skin
 "#;
-/// Nothing here colors notes by beat or animates them, and a hold's body stops half a lane before its end, where the end picture starts.
+/// Nothing here colors notes by beat or animates them, and a hold's body stops half a lane before its end, where the
+/// end picture starts.
 fn etterna_metrics() -> String {
     let mut l: Vec<String> = [
         "[Global]",

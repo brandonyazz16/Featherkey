@@ -1,4 +1,5 @@
-//! Drawing. Everything on screen is one kind of thing, a rectangle with a shape or a letter in it, sent to the graphics card in a single batch.
+//! Drawing. Everything on screen is one kind of thing, a rectangle with a shape or a letter in it, sent to the
+//! graphics card in a single batch.
 use crate::skin::Image;
 use std::{collections::HashMap, sync::Arc};
 use wgpu::util::DeviceExt;
@@ -22,7 +23,7 @@ pub const BLACK: Rgba = [0., 0., 0., 1.];
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Quad {
     rect: [f32; 4],
-    uv: [f32; 4],
+    texture_area: [f32; 4],
     color: Rgba,
     shape: [f32; 4],
     turn: [f32; 4],
@@ -42,10 +43,11 @@ struct Cut {
     tex: u32,
 }
 
-/// How to put a picture down. `uv` is the part of it to show, `up` turns it upside down, `light` adds it on top like a glow.
+/// How to put a picture down. `uv` is the part of it to show, `up` turns it upside down, `light` adds it on top like
+/// a glow.
 #[derive(Clone, Copy)]
 pub struct Put {
-    pub uv: [f32; 4],
+    pub texture_area: [f32; 4],
     pub color: Rgba,
     pub light: bool,
     pub tile: bool,
@@ -53,28 +55,97 @@ pub struct Put {
 }
 
 const SHADER: &str = r#"
-struct Screen { size: vec2f, pad: vec2f, veil: vec4f };
+struct Screen {
+    size: vec2f,
+    pad: vec2f,
+    veil: vec4f
+};
 @group(0) @binding(0) var<uniform> screen: Screen;
 @group(0) @binding(1) var glyphs: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var tile: sampler;
 @group(1) @binding(0) var pic: texture_2d<f32>;
-struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) color: vec4f, @location(2) local: vec2f, @location(3) @interpolate(flat) half: vec2f, @location(4) @interpolate(flat) shape: vec4f };
+struct Out {
+    @builtin(position) pos: vec4f,
+    @location(0) uv: vec2f,
+    @location(1) color: vec4f,
+    @location(2) local: vec2f,
+    @location(3) @interpolate(flat) half: vec2f,
+    @location(4) @interpolate(flat) shape: vec4f
+};
 // shape.x: 0 shape, 1 letter, 3 picture, 4 repeating picture, 5 picture that must meet its neighbor without a gap. Plus 8 under the veil, plus 16 to add light.
 @vertex fn vs(@builtin(vertex_index) i: u32, @location(0) rect: vec4f, @location(1) uv: vec4f, @location(2) color: vec4f, @location(3) shape: vec4f, @location(4) turn: vec4f) -> Out {
-  let c = vec2f(f32(i & 1u), f32(i >> 1u)); var o: Out; let kind = u32(shape.x) & 7u; let grow = select(1.0, 0.0, kind == 1u || kind >= 4u); let p = rect.xy - grow + c * (rect.zw + 2.0 * grow);
-  let d = p - turn.xy; let q = turn.xy + vec2f(d.x * turn.w - d.y * turn.z, d.x * turn.z + d.y * turn.w);
-  o.pos = vec4f(q.x / screen.size.x * 2.0 - 1.0, 1.0 - q.y / screen.size.y * 2.0, 0.0, 1.0); o.uv = mix(uv.xy, uv.zw, (p - rect.xy) / max(rect.zw, vec2f(0.001))); o.color = color; o.half = rect.zw * 0.5; o.local = p - rect.xy - o.half; o.shape = shape; return o; }
-fn ramp(v: f32, a: f32, b: f32) -> f32 { return clamp((v - a) / (b - a), 0.0, 1.0); }
+    let c = vec2f(f32(i & 1u), f32(i >> 1u));
+    var o: Out;
+    let kind = u32(shape.x) & 7u;
+    let grow = select(1.0, 0.0, kind == 1u || kind >= 4u);
+    let p = rect.xy - grow + c * (rect.zw + 2.0 * grow);
+    let d = p - turn.xy;
+    let q = turn.xy + vec2f(d.x * turn.w - d.y * turn.z, d.x * turn.z + d.y * turn.w);
+    o.pos = vec4f(q.x / screen.size.x * 2.0 - 1.0, 1.0 - q.y / screen.size.y * 2.0, 0.0, 1.0);
+    o.uv = mix(uv.xy, uv.zw, (p - rect.xy) / max(rect.zw, vec2f(0.001)));
+    o.color = color;
+    o.half = rect.zw * 0.5;
+    o.local = p - rect.xy - o.half;
+    o.shape = shape;
+    return o;
+}
+fn ramp(v: f32, a: f32, b: f32) -> f32 {
+    return clamp((v - a) / (b - a), 0.0, 1.0);
+}
 // How much of a note shows at a height, 0 at the top and 1 at the line. This is what Hidden, Fade in and Flashlight are.
-fn seen(y: f32) -> f32 { let v = (y - screen.veil.x) / (screen.veil.y - screen.veil.x); let m = u32(screen.veil.z); let h = screen.veil.w; var o = 1.0; if ((m & 1u) != 0u) { o *= 1.0 - ramp(v, 0.5, 0.74); } if ((m & 2u) != 0u) { o *= ramp(v, 0.34, 0.54); } if ((m & 4u) != 0u) { o *= ramp(v, 0.64 - h, 0.7 - h) * (1.0 - ramp(v, 0.7 + h, 0.76 + h)); } return o; }
+fn seen(y: f32) -> f32 {
+    let v = (y - screen.veil.x) / (screen.veil.y - screen.veil.x);
+    let m = u32(screen.veil.z);
+    let h = screen.veil.w;
+    var o = 1.0;
+    if ((m & 1u) != 0u) {
+        o *= 1.0 - ramp(v, 0.5, 0.74);
+    }
+    if ((m & 2u) != 0u) {
+        o *= ramp(v, 0.34, 0.54);
+    }
+    if ((m & 4u) != 0u) {
+        o *= ramp(v, 0.64 - h, 0.7 - h) * (1.0 - ramp(v, 0.7 + h, 0.76 + h));
+    }
+    return o;
+}
 @fragment fn fs(i: Out) -> @location(0) vec4f {
-  let f = u32(i.shape.x); let kind = f & 7u; let dx = dpdx(i.uv) * 0.7; let dy = dpdy(i.uv) * 0.7; var c = vec4f(i.color.rgb * i.color.a, i.color.a);
-  if (kind == 1u) { c *= textureSampleLevel(glyphs, samp, i.uv, 0.0).r; }
-  else if (kind >= 3u) { let d = max(abs(i.local.x) - i.half.x, abs(i.local.y) - i.half.y); var t: vec4f; if (kind != 4u) { t = textureSampleGrad(pic, samp, i.uv, dx, dy); } else { t = textureSampleGrad(pic, tile, i.uv, dx, dy); } c = t * vec4f(i.color.rgb, 1.0) * i.color.a * select(1.0, clamp(0.5 - d, 0.0, 1.0), kind == 3u); }
-  else { let r = min(i.shape.y, min(i.half.x, i.half.y)); let q = abs(i.local) - i.half + r; let d = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r; let soft = max(i.shape.w, 1.0);
-    var a = clamp(0.5 - d / soft, 0.0, 1.0); if (i.shape.z > 0.0) { a = min(a, clamp(0.5 + (d + i.shape.z) / soft, 0.0, 1.0)); } c *= a; }
-  if ((f & 8u) != 0u) { c *= seen(i.pos.y); } if ((f & 16u) != 0u) { c.a = 0.0; } return c; }
+    let f = u32(i.shape.x);
+    let kind = f & 7u;
+    let dx = dpdx(i.uv) * 0.7;
+    let dy = dpdy(i.uv) * 0.7;
+    var c = vec4f(i.color.rgb * i.color.a, i.color.a);
+    if (kind == 1u) {
+        c *= textureSampleLevel(glyphs, samp, i.uv, 0.0).r;
+    } else if (kind >= 3u) {
+        let d = max(abs(i.local.x) - i.half.x, abs(i.local.y) - i.half.y);
+        var t: vec4f;
+        if (kind != 4u) {
+            t = textureSampleGrad(pic, samp, i.uv, dx, dy);
+        } else {
+            t = textureSampleGrad(pic, tile, i.uv, dx, dy);
+        }
+        c = t * vec4f(i.color.rgb, 1.0) * i.color.a * select(1.0, clamp(0.5 - d, 0.0, 1.0), kind == 3u);
+    } else {
+        let r = min(i.shape.y, min(i.half.x, i.half.y));
+        let q = abs(i.local) - i.half + r;
+        let d = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
+        let soft = max(i.shape.w, 1.0);
+        var a = clamp(0.5 - d / soft, 0.0, 1.0);
+        if (i.shape.z > 0.0) {
+            a = min(a, clamp(0.5 + (d + i.shape.z) / soft, 0.0, 1.0));
+        }
+        c *= a;
+    }
+    if ((f & 8u) != 0u) {
+        c *= seen(i.pos.y);
+    }
+    if ((f & 16u) != 0u) {
+        c.a = 0.0;
+    }
+    return c;
+}
 "#;
 
 #[derive(Clone, Copy)]
@@ -84,7 +155,7 @@ struct Glyph {
     h: f32,
     dx: f32,
     dy: f32,
-    adv: f32,
+    advance: f32,
 }
 
 const ATLAS: usize = 2048;
@@ -223,7 +294,7 @@ impl Letters {
                 h: 0.,
                 dx: 0.,
                 dy: 0.,
-                adv: m.advance_width,
+                advance: m.advance_width,
             };
         }
         let (x, y) = (self.pen.0, self.pen.1);
@@ -241,7 +312,7 @@ impl Letters {
             h: h as f32,
             dx: m.xmin as f32,
             dy: -(m.ymin as f32) - h as f32,
-            adv: m.advance_width,
+            advance: m.advance_width,
         };
         self.map.insert((c, px, bold), g);
         g
@@ -343,7 +414,7 @@ impl Pen {
         }
         self.quads.push(Quad {
             rect: r,
-            uv,
+            texture_area: uv,
             color: c,
             shape: [shape[0] + self.flags, shape[1], shape[2], shape[3]],
             turn: self.turn,
@@ -397,10 +468,11 @@ impl Pen {
         } else {
             3.
         } + if o.light { 16. } else { 0. };
-        self.push(r, o.uv, o.color, [k, 0., 0., 0.])
+        self.push(r, o.texture_area, o.color, [k, 0., 0., 0.])
     }
 
-    /// From here on, things fade by height, from `top` (0) to `line` (1), until `veil_off`. Bits: 1 hidden, 2 fade in, 4 flashlight.
+    /// From here on, things fade by height, from `top` (0) to `line` (1), until `veil_off`. Bits: 1 hidden, 2 fade
+    /// in, 4 flashlight.
     pub fn veil_on(&mut self, top: f32, line: f32, bits: u8, light: f32) {
         let (a, b) = (self.px(0., top, 0., 0.)[1], self.px(0., line, 0., 0.)[1]);
         self.veil = [a, b, bits as f32, light];
@@ -487,7 +559,7 @@ impl Pen {
     pub fn text_width(&mut self, t: &str, size: f32, bold: bool) -> f32 {
         let z = self.zoom * self.scale;
         let p = (size * z).round().max(1.) as u16;
-        t.chars().map(|c| self.letters.get(c, p, bold).adv).sum::<f32>() / z
+        t.chars().map(|c| self.letters.get(c, p, bold).advance).sum::<f32>() / z
     }
 
     /// `y` is the middle of the line.
@@ -515,7 +587,7 @@ impl Pen {
             if g.w > 0. {
                 self.push([a + g.dx, b + g.dy, g.w, g.h], g.uv, c, [1., 0., 0., 0.])
             }
-            a += g.adv
+            a += g.advance
         }
     }
 
@@ -638,7 +710,8 @@ pub struct Gfx {
 }
 
 impl Gfx {
-    /// DirectX 12 goes first: left to itself wgpu takes Vulkan, which can grab the whole screen and flash black in borderless and fullscreen.
+    /// DirectX 12 goes first: left to itself wgpu takes Vulkan, which can grab the whole screen and flash black in
+    /// borderless and fullscreen.
     pub fn new(window: Arc<Window>, vulkan: bool) -> Result<Gfx, String> {
         use wgpu::Backends as B;
         let l = match B::from_env() {
@@ -807,7 +880,16 @@ impl Gfx {
             bind_group_layouts: &[&layout, &plate],
             push_constant_ranges: &[],
         });
-        let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor { label: None, layout: Some(&pl), vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Quad>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4] }] },
+        let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor { label: None, layout: Some(&pl), vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Quad>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4],
+            }],
+        },
             fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })] }), primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() }, depth_stencil: None, multisample: Default::default(), multiview: None, cache: None });
         let info = ad.get_info();
         let room = 4096;
@@ -823,8 +905,8 @@ impl Gfx {
             fresh: vec![(
                 0,
                 Image {
-                    w: 1,
-                    h: 1,
+                    width: 1,
+                    height: 1,
                     levels: vec![vec![255; 4]],
                 },
             )],
@@ -882,8 +964,8 @@ impl Gfx {
 
     fn upload(&mut self, id: u32, i: &Image) {
         let size = wgpu::Extent3d {
-            width: i.w,
-            height: i.h,
+            width: i.width,
+            height: i.height,
             depth_or_array_layers: 1,
         };
         let t = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -897,7 +979,7 @@ impl Gfx {
             view_formats: &[],
         });
         for (l, d) in i.levels.iter().enumerate() {
-            let (w, h) = ((i.w >> l).max(1), (i.h >> l).max(1));
+            let (w, h) = ((i.width >> l).max(1), (i.height >> l).max(1));
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &t,

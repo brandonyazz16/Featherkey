@@ -97,7 +97,7 @@ fn backup_and_back() {
                 (
                     x.id.clone(),
                     chart::write(x, false),
-                    x.origin.clone(),
+                    x.pack.clone(),
                     s.folder_of(x),
                     (x.preview * 1000.) as i64,
                     std::fs::read(x.audio.clone().unwrap_or_default()).map_or(0, |a| a.len()),
@@ -112,7 +112,7 @@ fn backup_and_back() {
         a.skins.iter().map(|s| (s.id.clone(), s.slots(4))).collect::<Vec<_>>(),
         b.skins.iter().map(|s| (s.id.clone(), s.slots(4))).collect::<Vec<_>>()
     );
-    let (x, y) = (a.set.write(), b.set.write());
+    let (x, y) = (a.settings.write(), b.settings.write());
     for k in [
         "speed", "judge", "keys", "mods", "looks", "star", "pin", "folders", "where", "best", "skin",
     ] {

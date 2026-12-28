@@ -1950,12 +1950,13 @@ fn chisel(sides: &[Side; 2], max: f32, skill: usize, from: f32, by: f32, stam: b
     x + 2. * by
 }
 
-/// Overall, stream, jumpstream, handstream, stamina, jackspeed, chordjack and technical, as Etterna shows them. All 0 for charts it skips.
+/// Overall, stream, jumpstream, handstream, stamina, jackspeed, chordjack and technical, as Etterna shows them. All
+/// 0 for charts it skips.
 pub fn msd(notes: &[Note], rate: f64) -> [f32; 8] {
     let mut l: Vec<(i64, usize)> = notes
         .iter()
         .filter(|n| n.lane < 4)
-        .map(|n| ((n.t * 1000.).round() as i64, n.lane))
+        .map(|n| ((n.time * 1000.).round() as i64, n.lane))
         .collect();
     l.sort();
     let mut rows: Vec<(i64, u8)> = vec![];

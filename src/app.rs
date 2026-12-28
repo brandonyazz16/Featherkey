@@ -97,7 +97,7 @@ struct Row {
     id: String,
     what: What,
     y: f32,
-    h: f32,
+    height: f32,
     deep: usize,
     from: Option<f32>,
 }
@@ -106,7 +106,7 @@ struct Row {
 struct Meter {
     from: Option<Instant>,
     last: Option<Instant>,
-    n: u32,
+    frames: u32,
     worst: f64,
     fps: f64,
     slow: f64,
@@ -122,7 +122,7 @@ impl Meter {
         if let Some(l) = self.last {
             let d = now.duration_since(l).as_secs_f64();
             if d < 1. {
-                self.n += 1;
+                self.frames += 1;
                 self.worst = self.worst.max(d)
             }
         }
@@ -130,9 +130,9 @@ impl Meter {
         let f = *self.from.get_or_insert(now);
         let d = now.duration_since(f).as_secs_f64();
         if d >= 0.5 {
-            self.fps = self.n as f64 / d;
+            self.fps = self.frames as f64 / d;
             self.slow = self.worst * 1000.;
-            self.n = 0;
+            self.frames = 0;
             self.worst = 0.;
             self.from = Some(now);
             if self.key_n > 0 {
@@ -169,7 +169,7 @@ struct Core {
     load: u64,
     load_at: Option<Instant>,
     loading: String,
-    say: String,
+    message: String,
     busy: String,
     song: usize,
     rows: Vec<Row>,
@@ -218,7 +218,7 @@ struct Core {
     make: make::Make,
     made: Option<(u64, Result<(Box<skin::Ready>, Look), String>)>,
     gone: Vec<make::Gone>,
-    ctx: Option<(make::Ctx, f32, f32)>,
+    context_menu: Option<(make::Ctx, f32, f32)>,
     ctx_new: bool,
     ticked: HashSet<String>,
     skin_query: String,
@@ -235,7 +235,7 @@ struct Core {
     hard: HashMap<String, f64>,
     left_at: Option<f64>,
     leave: bool,
-    hushed: Option<f64>,
+    paused_at: Option<f64>,
     done_at: Instant,
     song_id: Option<String>,
     back: Option<Shown>,
@@ -318,9 +318,13 @@ fn when(ms: f64) -> String {
 
 impl Core {
     fn new(win: Arc<Window>, store: Store, info: [String; 3]) -> Core {
-        let audio = Audio::new(store.set.vol as f32 / 100.);
+        let audio = Audio::new(store.settings.volume as f32 / 100.);
         let now = Instant::now();
-        let song = store.songs.iter().position(|s| s.title == store.set.song).unwrap_or(0);
+        let song = store
+            .songs
+            .iter()
+            .position(|s| s.title == store.settings.song)
+            .unwrap_or(0);
         let script = std::env::var("FK_SCRIPT")
             .map(|s| s.split(';').map(|x| x.trim().to_string()).collect())
             .unwrap_or_default();
@@ -349,7 +353,7 @@ impl Core {
             load: 0,
             load_at: None,
             loading: String::new(),
-            say: String::new(),
+            message: String::new(),
             busy: String::new(),
             song,
             rows: vec![],
@@ -400,7 +404,7 @@ impl Core {
             make: Default::default(),
             made: None,
             gone: vec![],
-            ctx: None,
+            context_menu: None,
             ctx_new: false,
             ticked: HashSet::new(),
             skin_query: String::new(),
@@ -417,7 +421,7 @@ impl Core {
             hard: HashMap::new(),
             left_at: None,
             leave: false,
-            hushed: None,
+            paused_at: None,
             done_at: now,
             song_id: None,
             back: None,
@@ -469,12 +473,12 @@ impl Core {
 
     #[track_caller]
     fn set(&mut self) -> &mut Settings {
-        &mut self.store.as_mut().unwrap().set
+        &mut self.store.as_mut().unwrap().settings
     }
 
     #[track_caller]
     fn cfg(&self) -> &Settings {
-        &self.st().set
+        &self.st().settings
     }
 
     fn save(&self) {
@@ -491,8 +495,8 @@ impl Core {
     fn fetch(&mut self) {
         self.start_next = None;
         self.audio.stop();
-        if self.hushed.is_some() {
-            self.hushed = Some(-1.)
+        if self.paused_at.is_some() {
+            self.paused_at = Some(-1.)
         }
         self.pcm = None;
         self.load += 1;
@@ -537,8 +541,8 @@ impl Core {
             return;
         }
         let (t, r) = (at.unwrap_or(self.good_part()), self.cfg().rate);
-        if self.hushed.is_some() {
-            self.hushed = Some(t);
+        if self.paused_at.is_some() {
+            self.paused_at = Some(t);
             self.mini = None;
             return;
         }
@@ -593,13 +597,14 @@ impl Core {
 
     /// Whether there is a song, playing or paused with K.
     fn going(&self) -> bool {
-        self.hushed.is_some() || self.audio.playing()
+        self.paused_at.is_some() || self.audio.playing()
     }
 
-    /// K: stops the music everywhere outside of playing, until K again. It goes on from the same place, or from the one you dragged to.
+    /// K: stops the music everywhere outside of playing, until K again. It goes on from the same place, or from the
+    /// one you dragged to.
     fn hush(&mut self) {
         let rate = self.cfg().rate;
-        if let Some(t) = self.hushed.take() {
+        if let Some(t) = self.paused_at.take() {
             self.toast = None;
             let at = (t >= 0.).then_some(t);
             if self.scene != Scene::Done {
@@ -623,7 +628,7 @@ impl Core {
             .filter(|_| self.audio.playing())
             .or(self.fast_from.take());
         self.audio.stop();
-        self.hushed = Some(at.unwrap_or(-1.));
+        self.paused_at = Some(at.unwrap_or(-1.));
         if let Some(e) = &mut self.edit {
             if let Some(c) = Instant::now().checked_sub(Duration::from_secs_f64(((e.run.now - e.from) / rate).max(0.)))
             {
@@ -634,8 +639,8 @@ impl Core {
     }
 
     fn music_at(&self) -> Option<f64> {
-        if self.hushed.is_some() {
-            return self.hushed.filter(|t| *t >= 0.);
+        if self.paused_at.is_some() {
+            return self.paused_at.filter(|t| *t >= 0.);
         }
         if matches!(self.scene, Scene::Menu | Scene::Edit) {
             self.audio.at(Instant::now(), self.cfg().rate)
@@ -647,7 +652,7 @@ impl Core {
     // ---- the list
     fn open_to(&mut self, s: usize) {
         let id = self.st().songs[s].id.clone();
-        if !self.cfg().pin.contains(&id) {
+        if !self.cfg().pinned.contains(&id) {
             let f = self.st().folder_of(&self.st().songs[s]);
             self.set().open = f
         }
@@ -685,7 +690,7 @@ impl Core {
         let found: Vec<usize> = (0..st.songs.len())
             .filter(|&i| {
                 let s = &st.songs[i];
-                if self.star_only && !st.set.star.contains(&s.id) {
+                if self.star_only && !st.settings.starred.contains(&s.id) {
                     return false;
                 }
                 if f.games != 0 && f.games >> self.games.get(&s.id).copied().unwrap_or(0) & 1 == 0 {
@@ -714,7 +719,9 @@ impl Core {
                 words.iter().all(|w| t.contains(w))
             })
             .collect();
-        let (pins, rest): (Vec<usize>, Vec<usize>) = found.iter().partition(|&&i| st.set.pin.contains(&st.songs[i].id));
+        let (pins, rest): (Vec<usize>, Vec<usize>) = found
+            .iter()
+            .partition(|&&i| st.settings.pinned.contains(&st.songs[i].id));
         let all = st.all_folders();
         let (mut rows, mut shown, mut y) = (vec![], vec![], 0f32);
         struct Walk<'a> {
@@ -746,7 +753,7 @@ impl Core {
                 id: format!("s{}", s.id),
                 what: What::Song(i),
                 y: *y,
-                h: 68.,
+                height: 68.,
                 deep,
                 from,
             });
@@ -757,7 +764,7 @@ impl Core {
                         id: format!("c{}-{j}", s.id),
                         what: What::Chart(i, j),
                         y: *y,
-                        h: 48.,
+                        height: 48.,
                         deep,
                         from: Some(top + 10.),
                     });
@@ -777,7 +784,7 @@ impl Core {
             shown: &mut Vec<usize>,
             y: &mut f32,
         ) {
-            let pinned = |x: &str| w.st.set.pin.iter().any(|q| q.strip_prefix("pack:") == Some(x));
+            let pinned = |x: &str| w.st.settings.pinned.iter().any(|q| q.strip_prefix("pack:") == Some(x));
             let mut kids: Vec<&String> = w.all.iter().filter(|x| up(x) == p).collect();
             kids.sort_by_key(|x| !pinned(x));
             for k in kids {
@@ -792,7 +799,7 @@ impl Core {
                         id: format!("p{k}"),
                         what: What::Pack(k.clone(), n, open),
                         y: *y,
-                        h: 56.,
+                        height: 56.,
                         deep,
                         from,
                     });
@@ -848,7 +855,7 @@ impl Core {
                 .find(|r| matches!(&r.what, What::Pack(p, ..) if inside(&home, p))))
             .or(self.rows.first());
         if let Some(r) = r {
-            self.goal = r.y + r.h / 2.
+            self.goal = r.y + r.height / 2.
         }
         self.fling = 0.
     }
@@ -864,7 +871,7 @@ impl Core {
         self.layout();
         self.centre();
         self.mini = None;
-        self.say.clear();
+        self.message.clear();
         if other {
             self.fetch()
         }
@@ -933,7 +940,7 @@ impl Core {
         let st = self.st();
         let h = |i: i32| {
             self.shown.get(i as usize).map(|&s| {
-                if st.set.pin.contains(&st.songs[s].id) {
+                if st.settings.pinned.contains(&st.songs[s].id) {
                     "*".to_string()
                 } else {
                     st.folder_of(&st.songs[s])
@@ -983,7 +990,7 @@ impl Core {
 
     fn mark(&mut self, star: bool, id: String) {
         let s = self.set();
-        let l = if star { &mut s.star } else { &mut s.pin };
+        let l = if star { &mut s.starred } else { &mut s.pinned };
         if let Some(i) = l.iter().position(|x| *x == id) {
             l.remove(i);
         } else {
@@ -1005,11 +1012,11 @@ impl Core {
                 }
                 let mut put = |i: Option<skin::Image>| {
                     i.map(|i| {
-                        let (w, h) = (i.w as f32, i.h as f32);
+                        let (w, h) = (i.width as f32, i.height as f32);
                         Shown {
                             tex: p.add_pictures(vec![i]),
-                            w,
-                            h,
+                            width: w,
+                            height: h,
                         }
                     })
                 };
@@ -1071,11 +1078,15 @@ impl Core {
             return;
         }
         let st = self.st();
-        let k = st.songs[self.song].charts[st.set.pick].keys;
-        if self.skin_for.as_ref().map_or(false, |x| x.0 == st.set.skin && x.1 == k) {
+        let k = st.songs[self.song].charts[st.settings.pick].keys;
+        if self
+            .skin_for
+            .as_ref()
+            .map_or(false, |x| x.0 == st.settings.skin && x.1 == k)
+        {
             return;
         }
-        let id = st.set.skin.clone();
+        let id = st.settings.skin.clone();
         let s = st.skins.iter().find(|s| s.id == id).cloned();
         self.skin_for = Some((id.clone(), k));
         self.skin_job += 1;
@@ -1131,10 +1142,10 @@ impl Core {
         let s = &st.songs[self.song];
         let c = &s.charts[pick];
         if c.notes.is_empty() {
-            self.say = "This chart is empty.".into();
+            self.message = "This chart is empty.".into();
             return;
         }
-        let extra = if st.set.mods.sv || st.set.mods.mines {
+        let extra = if st.settings.mods.sv || st.settings.mods.mines {
             st.extras(s, c)
         } else {
             Extras {
@@ -1146,15 +1157,15 @@ impl Core {
             s,
             c,
             auto,
-            st.set.rate,
-            st.set.judge,
-            st.set.rel,
-            st.set.mods,
+            st.settings.rate,
+            st.settings.judge,
+            st.settings.timed_releases,
+            st.settings.mods,
             self.seed,
             &extra,
         );
-        run.osu_on = st.set.osu_acc;
-        self.codes = st.set.keys[&c.keys].iter().map(|k| input::code_of(k)).collect();
+        run.osu_on = st.settings.osu_acc;
+        self.codes = st.settings.keys[&c.keys].iter().map(|k| input::code_of(k)).collect();
         let rate = run.rate;
         self.run = Some(run);
         let (p, sp) = p0.unwrap_or((p, rate));
@@ -1239,7 +1250,7 @@ impl Core {
     /// Back to the menu. The song goes on from where it is, and only starts over when it had already ended.
     fn menu(&mut self) {
         let (from, len) = (self.scene, self.pcm.as_ref().map_or(0., |p| p.seconds()));
-        let now = if self.hushed.is_some() {
+        let now = if self.paused_at.is_some() {
             self.music_at()
         } else {
             self.audio
@@ -1268,8 +1279,8 @@ impl Core {
     }
 
     fn finish(&mut self) {
-        if self.hushed.is_some() {
-            self.hushed = Some(self.audio.at(Instant::now(), self.cfg().rate).unwrap_or(-1.));
+        if self.paused_at.is_some() {
+            self.paused_at = Some(self.audio.at(Instant::now(), self.cfg().rate).unwrap_or(-1.));
             self.audio.stop()
         }
         if self.testing {
@@ -1440,9 +1451,9 @@ impl Core {
                 _ => {}
             },
             Scene::Menu => {
-                if self.ctx.is_some() {
+                if self.context_menu.is_some() {
                     if name == "Escape" {
-                        self.ctx = None
+                        self.context_menu = None
                     }
                     return;
                 }
@@ -1618,11 +1629,11 @@ impl Core {
         };
         let s = self.set();
         for (id, p) in l {
-            s.home.insert(id, to(&p));
+            s.folder_of.insert(id, to(&p));
         }
         s.folders = s.folders.iter().map(|x| to(x)).filter(|x| !x.is_empty()).collect();
-        s.pin = s
-            .pin
+        s.pinned = s
+            .pinned
             .iter()
             .map(|x| x.strip_prefix("pack:").map_or(x.clone(), |p| format!("pack:{}", to(p))))
             .filter(|x| x != "pack:")
@@ -1771,7 +1782,7 @@ impl Core {
             (
                 s.title.clone(),
                 !s.id.starts_with("built-in:"),
-                s.charts[c].mine,
+                s.charts[c].editable,
                 format!("{}K {}", s.charts[c].keys, s.charts[c].name),
             )
         };
@@ -1992,11 +2003,11 @@ impl Core {
                     };
                     let (at, n) = {
                         let st = self.st();
-                        let a = st.songs.iter().position(|x| x.title == st.set.song).unwrap_or(0);
+                        let a = st.songs.iter().position(|x| x.title == st.settings.song).unwrap_or(0);
                         (a, st.songs[a].charts.len())
                     };
                     self.song = at;
-                    let v = self.cfg().vol;
+                    let v = self.cfg().volume;
                     let s = self.set();
                     s.pick = s.pick.min(n - 1);
                     self.audio.volume(v as f32 / 100.);
@@ -2029,7 +2040,7 @@ impl Core {
     fn draw(&mut self, p: &mut Pen) {
         self.frame += 1;
         input::block_win(
-            self.scene == Scene::Play && self.focused && self.store.as_ref().map_or(false, |s| s.set.no_win),
+            self.scene == Scene::Play && self.focused && self.store.as_ref().map_or(false, |s| s.settings.no_win),
         );
         self.news();
         self.audio.sync();
@@ -2057,7 +2068,7 @@ impl Core {
         self.dress(p);
         self.hang(p);
         self.made(p);
-        let away = self.ctx.is_some().then(|| {
+        let away = self.context_menu.is_some().then(|| {
             let u = &mut self.ui;
             let o = (u.x, u.y, u.pressed, u.released, u.rclick);
             u.x = -9999.;
@@ -2068,7 +2079,7 @@ impl Core {
             u.wheel = 0.;
             o
         });
-        let had = self.ctx.is_some();
+        let had = self.context_menu.is_some();
         if self.scene == Scene::Play {
             self.tick_play(Instant::now())
         }
@@ -2094,7 +2105,7 @@ impl Core {
             u.released = b;
             u.rclick = c
         }
-        if self.ctx.is_some() {
+        if self.context_menu.is_some() {
             if !had {
                 self.ctx_new = true
             }
@@ -2133,12 +2144,12 @@ impl Core {
                 run: r,
                 look: &set.look,
                 skin: self.ready.as_ref().map(|x| &*x.0),
-                even: set.even,
-                fit: set.fit,
+                even: set.even_holds,
+                line_up: set.line_up,
                 speed: set.speed,
                 mine: set.mine,
                 hitboxes: set.boxes,
-                art: self.art,
+                note_shape: self.art,
                 keys: set.keys.get(&r.lanes.len()).map(|x| x.as_slice()),
                 mini: false,
                 edit: false,
@@ -2206,7 +2217,7 @@ impl Core {
                 }
                 p.fade = 1.
             }
-        } else if self.hushed.is_some()
+        } else if self.paused_at.is_some()
             && (self.popup == Popup::None && self.scene == Scene::Menu
                 || matches!(self.scene, Scene::Edit | Scene::Done))
         {
@@ -2244,7 +2255,7 @@ impl Core {
         };
         let st = self.st();
         let s = &st.songs[self.song];
-        let c = &s.charts[st.set.pick];
+        let c = &s.charts[st.settings.pick];
         let bw = (w - 48.).min(980.);
         let x = (w - bw) / 2.;
         let mut y = (h / 2. - 250.).max(20.);
@@ -2256,7 +2267,7 @@ impl Core {
             c.name,
             r.rate,
             r.judge,
-            if r.rel { ", timed releases" } else { "" },
+            if r.timed_releases { ", timed releases" } else { "" },
             if m.is_empty() { m } else { format!(", {m}") }
         );
         p.text(&what, x, y + 64., 15., false, SOFT, Align::Left);
@@ -2274,7 +2285,7 @@ impl Core {
             } else {
                 ""
             },
-            st.set.osu_acc,
+            st.settings.osu_acc,
         );
         field::counts(p, &r.counts, x, y + 104., half, 29.);
         field::plot(p, &r, x + half + 36., y, half, 278.);
@@ -2306,13 +2317,13 @@ impl Core {
             if let Some(x) = &mut self.result {
                 x.0.mean = 0.
             }
-            self.say = format!("Offset is now {o} ms.")
+            self.message = format!("Offset is now {o} ms.")
         }
         if self.ui.button(p, x + bw - menu_w, y, menu_w, 50., "Menu", false) {
             self.menu()
         }
-        if !self.say.is_empty() {
-            let t = self.say.clone();
+        if !self.message.is_empty() {
+            let t = self.message.clone();
             p.text(&t, x, y + 74., 15., false, SOFT, Align::Left)
         }
     }
@@ -2517,7 +2528,7 @@ impl Core {
         }
         let dragging = self.grab.map_or(false, |g| g.2);
         let ease = 1. - (-dt * 13.).exp();
-        let end = self.rows.last().map_or(0., |r| r.y + r.h);
+        let end = self.rows.last().map_or(0., |r| r.y + r.height);
         if !dragging {
             self.goal = self.goal.clamp(0., end.max(0.));
             self.pos += (self.goal - self.pos) * ease
@@ -2562,13 +2573,13 @@ impl Core {
             if ry < y - 90. || ry > y + h + 20. {
                 continue;
             }
-            let far = ((ry + r.h / 2. - y - h / 2.).abs() / (h / 2.)).min(1.);
+            let far = ((ry + r.height / 2. - y - h / 2.).abs() / (h / 2.)).min(1.);
             let deep = r.deep.min(3) as f32 * 14.;
-            let on = self.ui.over(x, ry.max(y), w, r.h.min(y + h - ry)) && !dragging && self.ui.y >= y;
+            let on = self.ui.over(x, ry.max(y), w, r.height.min(y + h - ry)) && !dragging && self.ui.y >= y;
             let hot = on && calm;
-            let click = on && self.ui.click(x, ry, w, r.h);
+            let click = on && self.ui.click(x, ry, w, r.height);
             if on && self.ui.rclick {
-                self.ctx = Some((
+                self.context_menu = Some((
                     match &r.what {
                         What::Pack(n, ..) => make::Ctx::Pack(n.clone()),
                         What::Song(i) => make::Ctx::Song(*i),
@@ -2588,7 +2599,7 @@ impl Core {
                         rx - 10.,
                         ry,
                         w + 10.,
-                        r.h,
+                        r.height,
                         6.,
                         if hot {
                             grey(31)
@@ -2598,7 +2609,7 @@ impl Core {
                             BLACK
                         },
                     );
-                    p.outline(rx - 10., ry, w + 10., r.h, 6., 1., grey(74));
+                    p.outline(rx - 10., ry, w + 10., r.height, 6., 1., grey(74));
                     let cx = rx + 114.;
                     draw_icon(
                         p,
@@ -2610,7 +2621,7 @@ impl Core {
                     );
                     p.text_in(tail(name), cx + 18., ry + 28., rr - cx - 160., 18., true, WHITE);
                     p.text(&n.to_string(), rr - 14., ry + 28., 16., false, soft, Align::Right);
-                    let pin = st.set.pin.contains(&format!("pack:{name}"));
+                    let pin = st.settings.pinned.contains(&format!("pack:{name}"));
                     let mut k = 0;
                     if hot || *open || pin {
                         if self.icon(p, rr - 92., ry + 6., 40., 44., Icon::Pin, pin, false) && click {
@@ -2632,9 +2643,16 @@ impl Core {
                     let me = *i == self.song;
                     let rx = snap(x + if me { -36. } else { -52. } + deep - 14. - far * far * 34.);
                     let rr = rx + w;
-                    p.round(rx - 10., ry, w + 10., r.h, 6., if hot { grey(50) } else { grey(38) });
-                    let (star, pin) = (st.set.star.contains(&s.id), st.set.pin.contains(&s.id));
-                    let len = clock(s.length / st.set.rate);
+                    p.round(
+                        rx - 10.,
+                        ry,
+                        w + 10.,
+                        r.height,
+                        6.,
+                        if hot { grey(50) } else { grey(38) },
+                    );
+                    let (star, pin) = (st.settings.starred.contains(&s.id), st.settings.pinned.contains(&s.id));
+                    let len = clock(s.length / st.settings.rate);
                     p.text_in(&s.title, rx + 108., ry + 25., w - 108. - 160., 21., true, WHITE);
                     p.text_in(
                         if s.artist.is_empty() { "Your song" } else { &s.artist },
@@ -2669,7 +2687,7 @@ impl Core {
                         rx - 10.,
                         ry,
                         w + 10.,
-                        r.h,
+                        r.height,
                         6.,
                         if on {
                             WHITE
@@ -2692,7 +2710,7 @@ impl Core {
                     );
                     p.text_in(&c.name, rx + 150., ry + 24., w - 330., 16., false, col);
                     p.text(&levels[*j], rr - 24., ry + 24., 16., false, col, Align::Right);
-                    let b = st.best(s, *j, st.set.mods);
+                    let b = st.best(s, *j, st.settings.mods);
                     if b > 0. {
                         p.text(&format!("{b:.2}%"), rr - 78., ry + 24., 16., false, col, Align::Right)
                     }
@@ -2756,7 +2774,8 @@ impl Core {
         if self.glass < 1. {
             p.rect(x0, y0, w0, h0, alpha(BLACK, (1. - self.glass) / 0.3 * 0.55))
         } else if let Some(b) = self.back.filter(|_| set.back_menu > 0) {
-            // the picture fills the box behind the title, dark on the left where the text is, and melts into the black below
+            // the picture fills the box behind the title, dark on the left where the text is, and melts into the
+            // black below
             let seen = (self.art_at.elapsed().as_secs_f32() * 6.).min(1.);
             let ts = (w0 * 0.055).clamp(28., 52.);
             let bh = 28. + ts + 46. + if h0 < 640. { 70. } else { 130. } + 54.;
@@ -2804,8 +2823,8 @@ impl Core {
         let nw = p.text_width(&n, 58., true);
         if let Some(c) = self.card.filter(|_| set.back_menu > 0) {
             let room = w - (nw + 150.) - 12.;
-            let cw = room.min(300.).min(104. * c.w / c.h);
-            let ch = cw * c.h / c.w;
+            let cw = room.min(300.).min(104. * c.width / c.height);
+            let ch = cw * c.height / c.width;
             if cw > 90. {
                 let (cx, cy) = (x + w - cw, y);
                 p.fade = seen;
@@ -2821,7 +2840,7 @@ impl Core {
         let mut i = 0;
         while i < c.notes.len() {
             let mut j = i;
-            while j < c.notes.len() && c.notes[j].t == c.notes[i].t {
+            while j < c.notes.len() && c.notes[j].time == c.notes[i].time {
                 j += 1
             }
             if j - i > 1 {
@@ -2908,8 +2927,8 @@ impl Core {
         }
         let bw = bw + ew + 8.;
         let b = self.st().best(&s, set.pick, set.mods);
-        let line = if !self.say.is_empty() {
-            self.say.clone()
+        let line = if !self.message.is_empty() {
+            self.message.clone()
         } else if b > 0. {
             format!("Best {b:.2}% {}", mark(b, set.osu_acc))
         } else if set.mods != Mods::default() {
@@ -3069,7 +3088,10 @@ impl Core {
             let t = if b == 0. {
                 "Your run shows up here.".to_string()
             } else if set.best_tab {
-                format!("Your best is {b:.2}% {}, but its details were never saved. Play it again, then the details will show up.", mark(b, set.osu_acc))
+                format!(
+                    "Your best is {b:.2}% {}, but its details were never saved. Play it again, then the details will show up.",
+                    mark(b, set.osu_acc),
+                )
             } else {
                 "Your next run is here.".into()
             };
@@ -3085,7 +3107,7 @@ impl Core {
                 when(r.at),
                 r.rate,
                 r.judge,
-                if r.rel { ", timed releases" } else { "" },
+                if r.timed_releases { ", timed releases" } else { "" },
                 if m.is_empty() { m } else { format!(", {m}") }
             )
         };
@@ -3102,7 +3124,7 @@ impl Core {
             && !self.preview
             && self.ui.button(p, x + w - 90., yy + 12., 90., 40., "Details", false)
         {
-            self.say.clear();
+            self.message.clear();
             self.result = Some((r.clone(), false, false));
             self.done_at = Instant::now();
             self.scene = Scene::Done;
@@ -3174,12 +3196,12 @@ impl Core {
                 run: m,
                 look: &look,
                 skin,
-                even: set.even,
-                fit: set.fit,
+                even: set.even_holds,
+                line_up: set.line_up,
                 speed: set.speed,
                 mine: set.mine,
                 hitboxes: false,
-                art: self.art,
+                note_shape: self.art,
                 keys: None,
                 mini: true,
                 edit: false,
@@ -3290,9 +3312,9 @@ impl Core {
     /// The difficulty number of a chart: osu! stars, or Etterna's scale for 4K.
     fn hard(&mut self, i: usize, c: usize) -> (&'static str, String) {
         let st = self.st();
-        let (s, rate) = (&st.songs[i], st.set.rate);
+        let (s, rate) = (&st.songs[i], st.settings.rate);
         let l = &s.charts[c];
-        let ett = st.set.etterna && l.keys == 4;
+        let ett = st.settings.etterna && l.keys == 4;
         let k = format!("{ett} {rate:.2} {} {}", l.notes.len(), Store::key(s, c));
         let v = match self.hard.get(&k) {
             Some(v) => *v,
@@ -3478,7 +3500,7 @@ impl Core {
             if moving {
                 let id = self.st().songs[self.song].id.clone();
                 let f = self.box_in.clone();
-                self.set().home.insert(id, f);
+                self.set().folder_of.insert(id, f);
                 self.open_to(self.song);
                 self.close();
                 self.layout();
@@ -3659,9 +3681,9 @@ impl Core {
                             cw,
                             "Timed hold releases",
                             "Release hold judgments like osu!",
-                            s.rel,
+                            s.timed_releases,
                         ) {
-                            self.set().rel = !s.rel
+                            self.set().timed_releases = !s.timed_releases
                         }
                         yy += 132.;
                         p.text("Difficulty number", ix, yy, 16., false, WHITE, Align::Left);
@@ -3768,7 +3790,7 @@ impl Core {
                         ) {
                             self.set().look.lane = n as f32
                         }
-                        let size = if u.skinned { u.group("notes").s } else { u.note };
+                        let size = if u.skinned { u.group("notes").size } else { u.note };
                         if let Some(n) = self.ui.slider(
                             p,
                             5,
@@ -3800,10 +3822,15 @@ impl Core {
                         ) {
                             self.set().look.line = n as f32
                         }
-                        if self
-                            .ui
-                            .toggle(p, x2, yy + 62., cw, "Scroll up", "Notes come from the bottom", u.up)
-                        {
+                        if self.ui.toggle(
+                            p,
+                            x2,
+                            yy + 62.,
+                            cw,
+                            "Scroll up",
+                            "Notes come from the bottom",
+                            u.upscroll,
+                        ) {
                             edit::flip(&mut self.set().look);
                             self.save()
                         }
@@ -3864,9 +3891,9 @@ impl Core {
                                 cw,
                                 "Makes every skin's LNs the same length",
                                 "Off puts the LNs where the original file put them",
-                                s.even,
+                                s.even_holds,
                             ) {
-                                self.set().even = !s.even;
+                                self.set().even_holds = !s.even_holds;
                                 self.save()
                             }
                             if self
@@ -3897,9 +3924,9 @@ impl Core {
                                 cw,
                                 "Line up notes and receptors",
                                 "Fixes skins where they're broken",
-                                s.fit,
+                                s.line_up,
                             ) {
-                                self.set().fit = !s.fit;
+                                self.set().line_up = !s.line_up;
                                 self.save()
                             }
                             yy += 60.
@@ -4078,11 +4105,11 @@ impl Core {
                             yy,
                             cw,
                             "Volume",
-                            &format!("{}%", s.vol),
-                            s.vol as f64,
+                            &format!("{}%", s.volume),
+                            s.volume as f64,
                             (0., 100., 1.),
                         ) {
-                            self.set().vol = n as u32;
+                            self.set().volume = n as u32;
                             self.audio.volume(n as f32 / 100.)
                         }
                         if let Some(n) = self.ui.slider(
@@ -4201,7 +4228,15 @@ impl Core {
                         if self.ui.button(p, x2, yy + 28., cw, 46., "Add a folder", false) {
                             self.browse_folder()
                         }
-                        p.text_in("Drop these supported files to load songs and skins: .osz, .qp, .osk, .qs, .zip, .7z and folders.", ix, yy + 94., iw, 14., false, SOFT);
+                        p.text_in(
+                            "Drop these supported files to load songs and skins: .osz, .qp, .osk, .qs, .zip, .7z and folders.",
+                            ix,
+                            yy + 94.,
+                            iw,
+                            14.,
+                            false,
+                            SOFT,
+                        );
                         yy += 126.;
                         p.text("Save a backup", ix, yy + 8., 16., true, WHITE, Align::Left);
                         yy += 24.;
@@ -4286,7 +4321,14 @@ impl Core {
                         yy += 60.
                     }
                     8 => {
-                        for t in [format!("Featherkey {}", env!("CARGO_PKG_VERSION")), format!("Your files: {}", self.st().dir.display()), "Made from scratch in Rust. (fast)".into(), "Built-in song: Hyper Ultra Racing (AugustUltraAmbience) by cynicmusic, CC0. Chart by HXDgmd (developer).".into(), "Font: Familjen Grotesk, SIL Open Font License.".into(), "This has no affiliation with osu!, Etterna or Quaver.".into()] { p.text_in(&t, ix, yy + 8., iw, 15., false, SOFT); yy += 24. }
+                        for t in [
+                            format!("Featherkey {}", env!("CARGO_PKG_VERSION")),
+                            format!("Your files: {}", self.st().dir.display()),
+                            "Made from scratch in Rust. (fast)".into(),
+                            "Built-in song: Hyper Ultra Racing (AugustUltraAmbience) by cynicmusic, CC0. Chart by HXDgmd (developer).".into(),
+                            "Font: Familjen Grotesk, SIL Open Font License.".into(),
+                            "This has no affiliation with osu!, Etterna or Quaver.".into(),
+                        ] { p.text_in(&t, ix, yy + 8., iw, 15., false, SOFT); yy += 24. }
                         yy += 12.
                     }
                     _ => {}
@@ -4355,7 +4397,7 @@ impl Core {
                 }
                 ("flip", _) => {
                     let l = &mut self.set().look;
-                    l.up = !l.up
+                    l.upscroll = !l.upscroll
                 }
                 ("say", _) => {
                     let m = &self.meter;
@@ -4395,7 +4437,7 @@ impl Core {
                     let u = &self.cfg().look;
                     println!(
                         "look x {:.3} line {} lane {} combo {:.3},{:.3} s{} on {} groups {:?} slots {:?}",
-                        u.x, u.line, u.lane, u.combo.x, u.combo.y, u.combo.s, u.combo.on, u.groups, u.slots
+                        u.x, u.line, u.lane, u.combo.x, u.combo.y, u.combo.size, u.combo.on, u.groups, u.slots
                     )
                 }
                 ("export", a) => {
@@ -4510,7 +4552,7 @@ fn score(p: &mut Pen, r: &Record, x: f32, y: f32, more: &str, osu: bool) {
     p.text(g, x, y + 38., 80., true, WHITE, Align::Left);
     let gw = p.text_width(g, 80., true);
     p.text(&pct(v), x + gw + 20., y + 30., 38., false, WHITE, Align::Left);
-    let mut t = format!("Best combo {}", r.max);
+    let mut t = format!("Best combo {}", r.best_combo);
     if r.drops > 0 {
         t += &format!(", {} dropped", r.drops)
     }
@@ -4540,7 +4582,7 @@ fn average(r: &Record) -> String {
         "Average {:.1} ms {}, spread {:.1} ms. Up is early, down is late.",
         r.mean.abs() * 1000.,
         if r.mean < 0. { "early" } else { "late" },
-        r.sd * 1000.
+        r.spread * 1000.
     )
 }
 
@@ -4704,7 +4746,8 @@ fn ask_save(_name: &str, _ext: &str) -> Option<PathBuf> {
     None
 }
 
-/// The window library keeps a fullscreen window above everything, even when you switch to something else. This lets other windows go over it.
+/// The window library keeps a fullscreen window above everything, even when you switch to something else. This lets
+/// other windows go over it.
 fn not_on_top(_w: &Window) {
     #[cfg(windows)]
     {
@@ -4812,13 +4855,13 @@ impl App {
         let cap = if !c.focused {
             60
         } else if c.scene == Scene::Play {
-            c.store.as_ref().map_or(60, |s| s.set.video.cap)
+            c.store.as_ref().map_or(60, |s| s.settings.video.cap)
         } else {
             c.store.as_ref().map_or(60, |s| {
-                if s.set.video.cap > 0 && s.set.video.menu_cap > 0 {
-                    s.set.video.menu_cap.min(s.set.video.cap)
+                if s.settings.video.cap > 0 && s.settings.video.menu_cap > 0 {
+                    s.settings.video.menu_cap.min(s.settings.video.cap)
                 } else {
-                    s.set.video.menu_cap.max(s.set.video.cap)
+                    s.settings.video.menu_cap.max(s.settings.video.cap)
                 }
             })
         };
@@ -4847,7 +4890,7 @@ impl App {
             c.info[2] = g.mode();
             c.save()
         }
-        let zoom = c.win.scale_factor() as f32 * c.store.as_ref().map_or(100, |s| s.set.video.zoom) as f32 / 100.;
+        let zoom = c.win.scale_factor() as f32 * c.store.as_ref().map_or(100, |s| s.settings.video.zoom) as f32 / 100.;
         if zoom != g.pen.zoom {
             let old = g.pen.zoom;
             c.ui.x *= old / zoom;
@@ -4891,9 +4934,9 @@ impl ApplicationHandler for App {
             }
         };
         let store = Store::open();
-        match Gfx::new(win.clone(), store.set.video.vulkan) {
+        match Gfx::new(win.clone(), store.settings.video.vulkan) {
             Ok(mut g) => {
-                g.sync(store.set.video.sync);
+                g.sync(store.settings.video.sync);
                 let info = [g.name.clone(), g.api.clone(), g.mode()];
                 self.core = Some(Core::new(win, store, info));
                 self.gfx = Some(g)
@@ -4914,7 +4957,7 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => {
                 if c.scene == Scene::Menu && c.store.is_some() && c.popup != Popup::Quit {
                     c.popup = Popup::Quit;
-                    c.ctx = None;
+                    c.context_menu = None;
                     return;
                 }
                 if c.scene == Scene::Compose {

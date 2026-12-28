@@ -1,4 +1,5 @@
-//! Everything the app keeps: settings, songs, scores and runs, as plain files in one folder. Also reads the site's backup .zip.
+//! Everything the app keeps: settings, songs, scores and runs, as plain files in one folder. Also reads the site's
+//! backup .zip.
 use crate::{
     chart::{self, Song},
     game::{Mods, Run},
@@ -40,7 +41,7 @@ pub struct Video {
 pub struct Place {
     pub x: f32,
     pub y: f32,
-    pub s: f32,
+    pub size: f32,
     pub on: bool,
     pub turn: f32,
 }
@@ -50,8 +51,8 @@ pub struct Place {
 pub struct Group {
     pub dx: f32,
     pub dy: f32,
-    pub s: f32,
-    pub h: f32,
+    pub size: f32,
+    pub height: f32,
     pub off: bool,
 }
 
@@ -60,8 +61,8 @@ impl Default for Group {
         Group {
             dx: 0.,
             dy: 0.,
-            s: 100.,
-            h: 100.,
+            size: 100.,
+            height: 100.,
             off: false,
         }
     }
@@ -75,11 +76,11 @@ pub struct Look {
     pub x: f32,
     pub note: f32,
     pub line: f32,
-    pub up: bool,
+    pub upscroll: bool,
     pub color: [u8; 3],
     pub hold: [u8; 3],
     pub ring: [u8; 3],
-    pub bg: [u8; 3],
+    pub lane_color: [u8; 3],
     pub combo: Place,
     pub judge: Place,
     pub error: Place,
@@ -95,7 +96,7 @@ impl Default for Look {
         let p = |x, y, s| Place {
             x,
             y,
-            s,
+            size: s,
             on: true,
             turn: 0.,
         };
@@ -105,11 +106,11 @@ impl Default for Look {
             x: 0.5,
             note: 94.,
             line: 14.,
-            up: false,
+            upscroll: false,
             color: [255; 3],
             hold: [106; 3],
             ring: [110; 3],
-            bg: [0; 3],
+            lane_color: [0; 3],
             combo: p(0.5, 0.34, 46.),
             judge: p(0.5, 0.41, 26.),
             error: p(0.5, 0.46, 200.),
@@ -169,11 +170,12 @@ impl Look {
         self.groups.get(g).cloned().unwrap_or_default()
     }
 
-    /// Settings that lean on each other: resizing the notes takes the holds and receptors along, resizing hold heads takes the rest of the hold.
+    /// Settings that lean on each other: resizing the notes takes the holds and receptors along, resizing hold heads
+    /// takes the rest of the hold.
     pub fn resize(&mut self, g: &str, v: f32) {
         let q = self.groups.entry(g.into()).or_default();
-        let z = v / q.s;
-        q.s = v;
+        let z = v / q.size;
+        q.size = v;
         let l: &[&str] = match g {
             "notes" => &["heads", "bodies", "tails", "keys"],
             "heads" => &["bodies", "tails"],
@@ -181,7 +183,7 @@ impl Look {
         };
         for f in l {
             let o = self.groups.entry(f.to_string()).or_default();
-            o.s = ((o.s * z * 10.).round() / 10.).clamp(20., 250.)
+            o.size = ((o.size * z * 10.).round() / 10.).clamp(20., 250.)
         }
     }
 
@@ -193,7 +195,7 @@ impl Look {
             Place {
                 x: n(&q["x"], 0., 1., b.x),
                 y: n(&q["y"], 0., 1., b.y),
-                s: n(&q["s"], lo, hi, b.s),
+                size: n(&q["s"], lo, hi, b.size),
                 on: q["on"].as_bool().unwrap_or(b.on),
                 turn: n(&q["turn"], -180., 180., b.turn),
             }
@@ -204,11 +206,11 @@ impl Look {
             x: n(&v["lanes"]["x"], 0., 1., base.x),
             note: n(&v["note"], 40., 100., base.note),
             line: n(&v["line"], 0., 60., base.line),
-            up: v["up"].as_bool().unwrap_or(base.up),
+            upscroll: v["up"].as_bool().unwrap_or(base.upscroll),
             color: hex(&v["color"], base.color),
             hold: hex(&v["hold"], base.hold),
             ring: hex(&v["ring"], base.ring),
-            bg: hex(&v["bg"], base.bg),
+            lane_color: hex(&v["bg"], base.lane_color),
             combo: p("combo", &base.combo, 16., 120.),
             judge: p("judge", &base.judge, 12., 80.),
             error: p("error", &base.error, 80., 600.),
@@ -236,8 +238,8 @@ impl Look {
                             2 => n(&q["dy"], -200., 200., 0.),
                             _ => n(&q["dy"], -480., 480., 0.),
                         },
-                        s: n(&q["s"], 20., 250., 100.),
-                        h: n(&q["h"], 40., 200., 100.),
+                        size: n(&q["s"], 20., 250., 100.),
+                        height: n(&q["h"], 40., 200., 100.),
                         off: q["off"].as_bool().unwrap_or(false),
                     },
                 );
@@ -251,22 +253,37 @@ impl Look {
 
     pub fn write(&self) -> Value {
         let p = |q: &Place| {
-            let mut v = json!({ "x": q.x, "y": q.y, "s": q.s, "on": q.on });
+            let mut v = json!({ "x": q.x, "y": q.y, "s": q.size, "on": q.on });
             if q.turn != 0. {
                 v["turn"] = q.turn.into()
             }
             v
         };
-        let mut o = json!({ "lanes": { "x": self.x, "s": self.lane }, "line": self.line, "note": self.note, "up": self.up, "color": unhex(self.color), "hold": unhex(self.hold), "ring": unhex(self.ring), "bg": unhex(self.bg), "combo": p(&self.combo), "judge": p(&self.judge), "error": p(&self.error), "score": p(&self.score), "counts": p(&self.counts), "health": p(&self.health) });
+        let mut o = json!({
+            "lanes": { "x": self.x, "s": self.lane },
+            "line": self.line,
+            "note": self.note,
+            "up": self.upscroll,
+            "color": unhex(self.color),
+            "hold": unhex(self.hold),
+            "ring": unhex(self.ring),
+            "bg": unhex(self.lane_color),
+            "combo": p(&self.combo),
+            "judge": p(&self.judge),
+            "error": p(&self.error),
+            "score": p(&self.score),
+            "counts": p(&self.counts),
+            "health": p(&self.health),
+        });
         if self.skinned {
             o["slots"] = Value::Object(self.slots.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
             o["groups"] = Value::Object(
                 self.groups
                     .iter()
                     .map(|(k, g)| {
-                        let mut q = json!({ "dx": g.dx, "dy": g.dy, "s": g.s });
-                        if g.h != 100. {
-                            q["h"] = g.h.into()
+                        let mut q = json!({ "dx": g.dx, "dy": g.dy, "s": g.size });
+                        if g.height != 100. {
+                            q["h"] = g.height.into()
                         }
                         if g.off {
                             q["off"] = true.into()
@@ -285,9 +302,9 @@ pub struct Settings {
     pub speed: f64,
     pub rate: f64,
     pub judge: usize,
-    pub rel: bool,
+    pub timed_releases: bool,
     pub offset: f64,
-    pub vol: u32,
+    pub volume: u32,
     pub menu_song: bool,
     pub back_menu: u32,
     pub back_wide: bool,
@@ -295,10 +312,10 @@ pub struct Settings {
     pub keys: BTreeMap<usize, Vec<String>>,
     pub mods: Mods,
     pub look: Look,
-    pub look_key: String,
+    pub layout_name: String,
     pub skin: String,
-    pub even: bool,
-    pub fit: bool,
+    pub even_holds: bool,
+    pub line_up: bool,
     pub mine: usize,
     pub boxes: bool,
     pub keep_pitch: bool,
@@ -307,10 +324,10 @@ pub struct Settings {
     pub best_osu: BTreeMap<String, f64>,
     pub etterna: bool,
     pub video: Video,
-    pub star: Vec<String>,
-    pub pin: Vec<String>,
+    pub starred: Vec<String>,
+    pub pinned: Vec<String>,
     pub folders: Vec<String>,
-    pub home: HashMap<String, String>,
+    pub folder_of: HashMap<String, String>,
     pub open: String,
     pub song: String,
     pub pick: usize,
@@ -326,9 +343,9 @@ impl Default for Settings {
             speed: 24.,
             rate: 1.,
             judge: 4,
-            rel: false,
+            timed_releases: false,
             offset: 0.,
-            vol: 70,
+            volume: 70,
             menu_song: true,
             back_menu: 60,
             back_wide: false,
@@ -341,10 +358,10 @@ impl Default for Settings {
             .into(),
             mods: Mods::default(),
             look: Look::default(),
-            look_key: "plain".into(),
+            layout_name: "plain".into(),
             skin: String::new(),
-            even: true,
-            fit: true,
+            even_holds: true,
+            line_up: true,
             mine: 0,
             boxes: false,
             etterna: false,
@@ -363,10 +380,10 @@ impl Default for Settings {
                 fps: false,
                 vulkan: false,
             },
-            star: vec![],
-            pin: vec![],
+            starred: vec![],
+            pinned: vec![],
             folders: vec![],
-            home: HashMap::new(),
+            folder_of: HashMap::new(),
             open: String::new(),
             song: String::new(),
             pick: 1,
@@ -388,7 +405,8 @@ fn within(v: &Value, a: f64, b: f64, d: f64) -> f64 {
 }
 
 impl Settings {
-    /// Reads our own file or the site's; they share the same names. Anything missing or impossible keeps its normal value.
+    /// Reads our own file or the site's; they share the same names. Anything missing or impossible keeps its normal
+    /// value.
     pub fn read(&mut self, v: &Value) {
         let Some(o) = v.as_object() else { return };
         let s = self;
@@ -396,8 +414,8 @@ impl Settings {
         s.rate = within(&v["rate"], 0.5, 2., s.rate);
         s.judge = within(&v["judge"], 1., 9., s.judge as f64) as usize;
         s.offset = within(&v["offset"], -200., 200., s.offset);
-        s.vol = within(&v["vol"], 0., 100., s.vol as f64) as u32;
-        s.rel = v["rel"].as_bool().unwrap_or(s.rel);
+        s.volume = within(&v["vol"], 0., 100., s.volume as f64) as u32;
+        s.timed_releases = v["rel"].as_bool().unwrap_or(s.timed_releases);
         s.back_menu = within(&v["backTitle"], 0., 100., s.back_menu as f64) as u32;
         s.back_wide = v["backWide"].as_bool().unwrap_or(s.back_wide);
         s.back_play = within(&v["backPlay"], 0., 100., s.back_play as f64) as u32;
@@ -422,8 +440,8 @@ impl Settings {
         for (k, x) in o {
             s.rest.insert(k.clone(), x.clone());
         }
-        s.even = v["even"].as_bool().unwrap_or(s.even);
-        s.fit = v["fit"].as_bool().unwrap_or(s.fit);
+        s.even_holds = v["even"].as_bool().unwrap_or(s.even_holds);
+        s.line_up = v["fit"].as_bool().unwrap_or(s.line_up);
         s.boxes = v["boxes"].as_bool().unwrap_or(s.boxes);
         s.keep_pitch = v["keepPitch"].as_bool().unwrap_or(s.keep_pitch);
         s.osu_acc = v["accuracy"].as_str().map_or(s.osu_acc, |x| x == "osu");
@@ -436,7 +454,7 @@ impl Settings {
             s.skin = x.into()
         }
         if v["looks"].is_object() || v["ui"].is_object() {
-            s.look_key = "plain".into();
+            s.layout_name = "plain".into();
             s.look = Look::read(
                 if v["looks"]["plain"].is_object() {
                     &v["looks"]["plain"]
@@ -498,12 +516,12 @@ impl Settings {
         self.keep_look();
         let v = self.rest.get("looks").map_or(Value::Null, |l| l[key].clone());
         self.look = if v.is_object() { Look::read(&v, &base) } else { base };
-        self.look_key = key.into()
+        self.layout_name = key.into()
     }
 
     /// The layout saved for a skin, without switching to it.
     pub fn look_of(&self, key: &str, base: Look) -> Look {
-        if key == self.look_key {
+        if key == self.layout_name {
             return self.look.clone();
         }
         match self.rest.get("looks").map(|l| &l[key]) {
@@ -517,7 +535,7 @@ impl Settings {
         if !l.is_object() {
             *l = json!({})
         }
-        l[&self.look_key] = self.look.write()
+        l[&self.layout_name] = self.look.write()
     }
 
     /// Back to the skin's own layout.
@@ -527,8 +545,8 @@ impl Settings {
 
     pub fn sorting(&mut self, v: &Value) {
         for (l, k) in [
-            (&mut self.star, "star"),
-            (&mut self.pin, "pin"),
+            (&mut self.starred, "star"),
+            (&mut self.pinned, "pin"),
             (&mut self.folders, "folders"),
         ] {
             for x in strings(&v[k]) {
@@ -540,7 +558,7 @@ impl Settings {
         if let Some(w) = v["where"].as_object() {
             for (k, x) in w {
                 if let Some(x) = x.as_str() {
-                    self.home.entry(k.clone()).or_insert(x.into());
+                    self.folder_of.entry(k.clone()).or_insert(x.into());
                 }
             }
         }
@@ -566,10 +584,10 @@ impl Settings {
         if !looks.is_object() {
             looks = json!({})
         }
-        looks[&self.look_key] = self.look.write();
+        looks[&self.layout_name] = self.look.write();
         o.remove("ui");
         let d = &self.video;
-        let add = json!({ "speed": self.speed, "rate": self.rate, "judge": self.judge, "rel": self.rel, "offset": self.offset, "vol": self.vol, "menuSong": self.menu_song, "backTitle": self.back_menu, "backWide": self.back_wide, "backPlay": self.back_play, "runTab": if self.best_tab { "best" } else { "last" }, "keys": self.keys.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(), "mods": m, "looks": looks, "skin": self.skin, "even": self.even, "fit": self.fit, "boxes": self.boxes, "keepPitch": self.keep_pitch, "blockWindowsKey": self.no_win, "accuracy": if self.osu_acc { "osu" } else { "etterna" }, "bestOsu": self.best_osu, "difficulty": if self.etterna { "etterna" } else { "osu" }, "mine": MINES[self.mine].0, "star": self.star, "pin": self.pin, "folders": self.folders, "where": self.home, "open": self.open, "song": self.song, "pick": self.pick, "best": self.best,
+        let add = json!({ "speed": self.speed, "rate": self.rate, "judge": self.judge, "rel": self.timed_releases, "offset": self.offset, "vol": self.volume, "menuSong": self.menu_song, "backTitle": self.back_menu, "backWide": self.back_wide, "backPlay": self.back_play, "runTab": if self.best_tab { "best" } else { "last" }, "keys": self.keys.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(), "mods": m, "looks": looks, "skin": self.skin, "even": self.even_holds, "fit": self.line_up, "boxes": self.boxes, "keepPitch": self.keep_pitch, "blockWindowsKey": self.no_win, "accuracy": if self.osu_acc { "osu" } else { "etterna" }, "bestOsu": self.best_osu, "difficulty": if self.etterna { "etterna" } else { "osu" }, "mine": MINES[self.mine].0, "star": self.starred, "pin": self.pinned, "folders": self.folders, "where": self.folder_of, "open": self.open, "song": self.song, "pick": self.pick, "best": self.best,
             "video": { "screen": match d.screen { Screen::Windowed => "windowed", Screen::Borderless => "borderless", Screen::Fullscreen => "fullscreen" }, "monitor": d.monitor, "mode": d.mode, "vsync": d.sync == Sync::VSync, "cap": d.cap, "menuCap": d.menu_cap, "zoom": d.zoom, "fps": d.fps, "vulkan": d.vulkan } });
         for (k, v) in add.as_object().unwrap() {
             o.insert(k.clone(), v.clone());
@@ -582,17 +600,17 @@ impl Settings {
 #[derive(Clone, Debug, Default)]
 pub struct Record {
     pub at: f64,
-    pub p: f64,
+    pub wife: f64,
     pub osu: f64,
     pub rate: f64,
     pub judge: usize,
-    pub rel: bool,
+    pub timed_releases: bool,
     pub counts: [u32; 6],
-    pub max: u32,
+    pub best_combo: u32,
     pub drops: u32,
     pub mean: f64,
-    pub sd: f64,
-    pub win: [f64; 5],
+    pub spread: f64,
+    pub windows: [f64; 5],
     pub end: f64,
     pub hits: Vec<(f64, Option<f64>)>,
     pub tails: Vec<(f64, Option<f64>)>,
@@ -627,7 +645,7 @@ impl Record {
         if osu {
             self.osu
         } else {
-            self.p
+            self.wife
         }
     }
 
@@ -642,7 +660,11 @@ impl Record {
         if l.is_empty() {
             return 0.;
         }
-        let lost = if self.rel { 0. } else { self.drops as f64 * 300. };
+        let lost = if self.timed_releases {
+            0.
+        } else {
+            self.drops as f64 * 300.
+        };
         ((l.iter().sum::<f64>() - lost) / (l.len() as f64 * 300.) * 100.).clamp(0., 100.)
     }
 
@@ -653,17 +675,17 @@ impl Record {
         let sd = (d.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n).sqrt();
         Record {
             at,
-            p: r.wife(),
+            wife: r.wife(),
             osu: r.osu(),
             rate: r.rate,
             judge: r.judge,
-            rel: r.rel,
+            timed_releases: r.timed_releases,
             counts: r.counts,
-            max: r.max,
+            best_combo: r.best_combo,
             drops: r.drops,
             mean,
-            sd,
-            win: r.w.win,
+            spread: sd,
+            windows: r.windows.limits,
             end: r.end,
             hits: r.hits.clone(),
             tails: r.tails.clone(),
@@ -682,7 +704,24 @@ impl Record {
         if self.mods.cover > 0 {
             m.insert("cover".into(), self.mods.cover.into());
         }
-        let mut v = json!({ "at": self.at, "p": self.p, "osu": self.osu, "rate": self.rate, "judge": self.judge, "rel": self.rel, "counts": self.counts, "max": self.max, "drops": self.drops, "mean": self.mean, "sd": self.sd, "win": self.win, "end": self.end, "hits": pack(&self.hits), "tails": pack(&self.tails), "mods": m });
+        let mut v = json!({
+            "at": self.at,
+            "p": self.wife,
+            "osu": self.osu,
+            "rate": self.rate,
+            "judge": self.judge,
+            "rel": self.timed_releases,
+            "counts": self.counts,
+            "max": self.best_combo,
+            "drops": self.drops,
+            "mean": self.mean,
+            "sd": self.spread,
+            "win": self.windows,
+            "end": self.end,
+            "hits": pack(&self.hits),
+            "tails": pack(&self.tails),
+            "mods": m,
+        });
         if let Some(f) = self.failed {
             v["failed"] = f.into()
         }
@@ -698,15 +737,15 @@ impl Record {
         s.read(&json!({ "mods": v["mods"] }));
         let mut r = Record {
             at: n("at"),
-            p: n("p"),
+            wife: n("p"),
             osu: v["osu"].as_f64().unwrap_or(-1.),
             rate: n("rate").max(0.1),
             judge: n("judge") as usize,
-            rel: v["rel"].as_bool().unwrap_or(false),
-            max: n("max") as u32,
+            timed_releases: v["rel"].as_bool().unwrap_or(false),
+            best_combo: n("max") as u32,
             drops: n("drops") as u32,
             mean: n("mean"),
-            sd: n("sd"),
+            spread: n("sd"),
             end: n("end").max(1.),
             hits: unpack(&v["hits"]),
             tails: unpack(&v["tails"]),
@@ -718,7 +757,7 @@ impl Record {
             r.counts[i] = v["counts"][i].as_u64().unwrap_or(0) as u32
         }
         for i in 0..5 {
-            r.win[i] = v["win"][i].as_f64().unwrap_or(0.18)
+            r.windows[i] = v["win"][i].as_f64().unwrap_or(0.18)
         }
         Some(r)
     }
@@ -760,12 +799,12 @@ fn put(path: &Path, data: &[u8]) -> std::io::Result<()> {
 
 pub struct Store {
     pub dir: PathBuf,
-    pub set: Settings,
+    pub settings: Settings,
     pub songs: Vec<Song>,
     pub skins: Vec<Arc<Skin>>,
     pub opened: bool,
     runs: HashMap<String, Option<Record>>,
-    ods: std::cell::RefCell<HashMap<String, f64>>,
+    od_cache: std::cell::RefCell<HashMap<String, f64>>,
 }
 
 impl Store {
@@ -776,12 +815,12 @@ impl Store {
             .unwrap_or("Featherkey".into());
         let _ = fs::create_dir_all(&dir);
         let mut s = Store {
-            set: Settings::default(),
+            settings: Settings::default(),
             songs: vec![],
             skins: vec![],
             opened: false,
             runs: HashMap::new(),
-            ods: Default::default(),
+            od_cache: Default::default(),
             dir,
         };
         let mut old = false;
@@ -790,7 +829,7 @@ impl Store {
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         {
             old = !v["bestOsu"].is_object();
-            s.set.read(&v)
+            s.settings.read(&v)
         }
         s.load();
         if old {
@@ -800,7 +839,7 @@ impl Store {
     }
 
     pub fn save(&self) {
-        if let Ok(b) = serde_json::to_vec_pretty(&self.set.write()) {
+        if let Ok(b) = serde_json::to_vec_pretty(&self.settings.write()) {
             if let Err(e) = put(&self.dir.join("settings.json"), &b) {
                 eprintln!("settings: {e}")
             }
@@ -854,11 +893,11 @@ impl Store {
     /// The overall difficulty osu! accuracy goes by: the chart's own when it came from osu!, otherwise 8.
     pub fn od(&self, s: &Song, c: &chart::Chart) -> f64 {
         let k = format!("{}|{}|{}", s.id, c.keys, c.name);
-        if let Some(x) = self.ods.borrow().get(&k) {
+        if let Some(x) = self.od_cache.borrow().get(&k) {
             return *x;
         }
         let x = self.source(s, c, true).and_then(|x| x.od).unwrap_or(8.);
-        self.ods.borrow_mut().insert(k, x);
+        self.od_cache.borrow_mut().insert(k, x);
         x
     }
 
@@ -896,7 +935,7 @@ impl Store {
                     && [0, n.len() / 2, n.len().max(1) - 1].iter().all(|&i| {
                         n.get(i)
                             .zip(c.notes.get(i))
-                            .map_or(false, |(a, b)| a.lane == b.lane && (a.t - b.t).abs() < 0.002)
+                            .map_or(false, |(a, b)| a.lane == b.lane && (a.time - b.time).abs() < 0.002)
                     });
                 if near {
                     return Some(pack(&q));
@@ -918,7 +957,7 @@ impl Store {
 
     /// Takes away one chart, and the song with it when that was its only one.
     pub fn drop_chart(&mut self, i: usize, c: usize) -> bool {
-        if !self.songs[i].charts[c].mine {
+        if !self.songs[i].charts[c].editable {
             return false;
         }
         self.songs[i].charts.remove(c);
@@ -927,7 +966,7 @@ impl Store {
             return true;
         }
         let mut s = self.songs[i].clone();
-        if s.charts.iter().any(|c| c.mine) {
+        if s.charts.iter().any(|c| c.editable) {
             let _ = self.keep_song(&mut s, None, &[]);
         } else {
             for f in ["chart.txt", "song.json"] {
@@ -969,7 +1008,7 @@ impl Store {
         )?;
         put(
             &d.join("song.json"),
-            json!({ "id": s.id, "title": s.title, "preview": s.preview, "pack": s.origin, "was": s.was })
+            json!({ "id": s.id, "title": s.title, "preview": s.preview, "pack": s.pack, "was": s.original_title })
                 .to_string()
                 .as_bytes(),
         )
@@ -1010,12 +1049,12 @@ impl Store {
         let v: Value = serde_json::from_slice(&fs::read(p.join("song.json")).ok()?).ok()?;
         let mut s = chart::parse(&fs::read_to_string(p.join("chart.txt")).ok()?);
         for c in &mut s.charts {
-            c.mine = true
+            c.editable = true
         }
         s.id = v["id"].as_str()?.into();
         s.preview = v["preview"].as_f64().unwrap_or(0.);
-        s.origin = v["pack"].as_str().unwrap_or("").into();
-        s.was = v["was"].as_str().unwrap_or("").into();
+        s.pack = v["pack"].as_str().unwrap_or("").into();
+        s.original_title = v["was"].as_str().unwrap_or("").into();
         let a = p.join("audio");
         s.audio = a.exists().then_some(a);
         Some(s)
@@ -1029,7 +1068,7 @@ impl Store {
     }
 
     pub fn folder_of(&self, s: &Song) -> String {
-        self.set.home.get(&s.id).cloned().unwrap_or(s.origin.clone())
+        self.settings.folder_of.get(&s.id).cloned().unwrap_or(s.pack.clone())
     }
     // ---- scores
     /// The game a song came from, by the files it was made of: 0 yours or built in, 1 osu!, 2 Etterna, 3 Quaver.
@@ -1051,7 +1090,7 @@ impl Store {
     pub fn played(&self, s: &Song) -> bool {
         (0..s.charts.len()).any(|c| {
             let k = Self::key(s, c) + "|";
-            self.set
+            self.settings
                 .best
                 .range(k.clone()..)
                 .next()
@@ -1066,10 +1105,10 @@ impl Store {
 
     pub fn best(&self, s: &Song, c: usize, m: Mods) -> f64 {
         let (k, tag) = (Self::key(s, c) + "|", m.key());
-        let all = if self.set.osu_acc {
-            &self.set.best_osu
+        let all = if self.settings.osu_acc {
+            &self.settings.best_osu
         } else {
-            &self.set.best
+            &self.settings.best
         };
         all.range(k.clone()..)
             .take_while(|x| x.0.starts_with(&k))
@@ -1094,7 +1133,7 @@ impl Store {
 
     /// The run to show as the best one. If a best has no details, the last run with the same mods stands in.
     pub fn best_run(&mut self, key: &str, m: Mods) -> Option<Record> {
-        let osu = self.set.osu_acc;
+        let osu = self.settings.osu_acc;
         let ids = [
             format!("{key}{}|osu", m.tag()),
             format!("{key}{}|best", m.tag()),
@@ -1152,10 +1191,10 @@ impl Store {
                     "{k}|{}|{}{}{}",
                     r.rate,
                     r.judge,
-                    if r.rel { "|rel" } else { "" },
+                    if r.timed_releases { "|rel" } else { "" },
                     r.mods.tag()
                 );
-                let b = self.set.best_osu.entry(id).or_insert(0.);
+                let b = self.settings.best_osu.entry(id).or_insert(0.);
                 *b = b.max(down3(r.osu))
             }
         }
@@ -1181,30 +1220,30 @@ impl Store {
             "{k}|{}|{}{}{}",
             r.rate,
             r.judge,
-            if r.rel { "|rel" } else { "" },
+            if r.timed_releases { "|rel" } else { "" },
             r.mods.tag()
         );
-        let new = r.p > *self.set.best.get(&id).unwrap_or(&0.);
+        let new = r.wife > *self.settings.best.get(&id).unwrap_or(&0.);
         if new {
-            self.set.best.insert(id.clone(), (r.p * 1000.).round() / 1000.);
+            self.settings.best.insert(id.clone(), (r.wife * 1000.).round() / 1000.);
         }
         let base = k + &r.mods.tag();
         let b = format!("{base}|best");
-        let old = self.run(&b).map(|x| x.p);
-        if old.map_or(true, |o| r.p >= o) {
+        let old = self.run(&b).map(|x| x.wife);
+        if old.map_or(true, |o| r.wife >= o) {
             // an old best without details never stands in the way
             self.put_run(b, r.clone())
         }
-        let new_osu = r.osu > *self.set.best_osu.get(&id).unwrap_or(&-1.);
+        let new_osu = r.osu > *self.settings.best_osu.get(&id).unwrap_or(&-1.);
         if new_osu {
-            self.set.best_osu.insert(id, down3(r.osu));
+            self.settings.best_osu.insert(id, down3(r.osu));
         }
         let b = format!("{base}|osu");
         if self.run(&b).map_or(true, |x| r.osu >= x.osu) {
             self.put_run(b, r.clone())
         }
         self.save();
-        if self.set.osu_acc {
+        if self.settings.osu_acc {
             new_osu
         } else {
             new
@@ -1267,10 +1306,10 @@ impl Store {
                 continue;
             }
             let real = |x: &Song| {
-                if x.was.is_empty() {
+                if x.original_title.is_empty() {
                     x.title.clone()
                 } else {
-                    x.was.clone()
+                    x.original_title.clone()
                 }
             };
             if base.is_none() {
@@ -1377,7 +1416,7 @@ impl Store {
         if let Some(w) = sort["where"].as_object() {
             sort["where"] = Value::Object(w.iter().map(|(k, v)| (id(k), v.clone())).collect())
         }
-        self.set.sorting(&sort);
+        self.settings.sorting(&sort);
         for (i, r) in book["skins"].as_array().unwrap_or(&empty).iter().enumerate() {
             say(format!("Skins, {}", i + 1));
             let Some(sid) = r["meta"]["id"].as_str() else { continue };
@@ -1409,7 +1448,7 @@ impl Store {
         if let Some(b) = book["best"].as_object() {
             for (k, v) in b {
                 if let Some(v) = v.as_f64() {
-                    let e = self.set.best.entry(k.clone()).or_insert(0.);
+                    let e = self.settings.best.entry(k.clone()).or_insert(0.);
                     if v > *e {
                         *e = v;
                         scores += 1
@@ -1434,15 +1473,15 @@ impl Store {
             }
             if let Some(x) = Record::read(&r["best"]) {
                 let id = base + "|best";
-                if self.run(&id).map_or(true, |o| x.p > o.p) {
+                if self.run(&id).map_or(true, |o| x.wife > o.wife) {
                     self.put_run(id, x)
                 }
             }
         }
         if book["settings"].is_object() {
-            let v = self.set.video.clone();
-            self.set.read(&book["settings"]);
-            self.set.video = v
+            let v = self.settings.video.clone();
+            self.settings.read(&book["settings"]);
+            self.settings.video = v
         }
         self.fill_osu();
         self.load_skins();
@@ -1479,7 +1518,7 @@ impl Store {
             .songs
             .iter()
             .map(|s| self.folder_of(s))
-            .chain(self.set.folders.iter().cloned())
+            .chain(self.settings.folders.iter().cloned())
         {
             let mut q = p.as_str();
             while !q.is_empty() {
