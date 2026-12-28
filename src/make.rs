@@ -47,13 +47,13 @@ impl Core {
             Popup::Folder => Some(&mut self.box_text),
             Popup::Forge if self.make.naming => Some(&mut self.make.name),
             Popup::Forge | Popup::Skins => Some(&mut self.skin_query),
-            Popup::Settings if self.skin_typing => Some(&mut self.skin_query),
+            Popup::Settings | Popup::None if self.skin_typing => Some(&mut self.skin_query),
             _ => None,
         }
     }
     pub(super) fn boxed(&self) -> bool {
         matches!(self.popup, Popup::Folder | Popup::Forge | Popup::Skins)
-            || (self.popup == Popup::Settings && self.skin_typing)
+            || (matches!(self.popup, Popup::Settings | Popup::None) && self.skin_typing)
     }
 
     /// A searchable list of skins in its own scrolling box. Gives back the one you clicked. With `marks` it shows
@@ -81,7 +81,7 @@ impl Core {
         }
         if self.ui.pressed {
             let on = self.ui.over(x, y, w, 40.);
-            if self.popup == Popup::Settings {
+            if matches!(self.popup, Popup::Settings | Popup::None) {
                 self.skin_typing = on
             } else if self.popup == Popup::Forge && on {
                 self.make.naming = false
@@ -118,30 +118,18 @@ impl Core {
         }
         p.unclip();
         let q = low(q.trim());
-        let l: Vec<(String, String, &str)> = (if q.is_empty() && !marks {
-            Some((String::new(), "Plain".to_string(), ""))
-        } else {
-            None
-        })
-        .into_iter()
-        .chain(
-            self.st()
-                .skins
-                .iter()
-                .filter(|s| q.is_empty() || low(&s.name).contains(&q))
-                .map(|s| {
-                    (
-                        s.id.clone(),
-                        s.name.clone(),
-                        match s.kind {
-                            Kind::Osu => "osu!",
-                            Kind::Quaver => "Quaver",
-                            Kind::Sm => "Etterna",
-                        },
-                    )
-                }),
-        )
-        .collect();
+        // the plain look comes first; it has no skin
+        let l: Vec<Option<Arc<Skin>>> = (q.is_empty() && !marks)
+            .then_some(None)
+            .into_iter()
+            .chain(
+                self.st()
+                    .skins
+                    .iter()
+                    .filter(|s| q.is_empty() || low(&s.name).contains(&q))
+                    .map(|s| Some(s.clone())),
+            )
+            .collect();
         let (ly, lh) = (y + 48., h - 48.);
         let bw = (w - 8. * (cols - 1) as f32) / cols as f32;
         let full = l.len().div_ceil(cols) as f32 * 44. - 6.;
@@ -173,11 +161,23 @@ impl Core {
         }
         p.clip(x, ly, w, lh);
         let mut hit = None;
-        for (i, (id, name, kind)) in l.iter().enumerate() {
+        for (i, skin) in l.iter().enumerate() {
             let (bx, by) = (x + (i % cols) as f32 * (bw + 8.), ly + (i / cols) as f32 * 44. - sc);
             if by + 38. < ly || by > ly + lh {
                 continue;
             }
+            let (id, name, kind) = match skin {
+                None => ("", "Plain", ""),
+                Some(s) => (
+                    s.id.as_str(),
+                    s.name.as_str(),
+                    match s.kind {
+                        Kind::Osu => "osu!",
+                        Kind::Quaver => "Quaver",
+                        Kind::Sm => "Etterna",
+                    },
+                ),
+            };
             let on = if marks { self.ticked.contains(id) } else { id == now };
             let hot = over && self.ui.over(bx, by, bw, 38.);
             p.round(
@@ -224,11 +224,11 @@ impl Core {
                     self.peek_at(id, clear.0, clear.1)
                 }
                 if self.ui.rclick && !id.is_empty() {
-                    self.context_menu = Some((Ctx::Skin(id.clone()), self.ui.x, self.ui.y))
+                    self.context_menu = Some((Ctx::Skin(id.to_string()), self.ui.x, self.ui.y))
                 }
             }
             if over && self.ui.click(bx, by, bw, 38.) {
-                hit = Some(id.clone())
+                hit = Some(id.to_string())
             }
         }
         p.unclip();
@@ -414,7 +414,7 @@ impl Core {
                 match game {
                     To::Osu => format!("Saved {n}. Double-click to add {it} to osu!."),
                     To::Quaver => format!("Saved {n}. Drag {it} into Quaver to add {it}."),
-                    To::Etterna => format!("Saved {n}. Unzip {it} into Etterna's NoteSkins/dance folder."),
+                    To::Etterna => format!("Saved {n}. Unzip {it} into your Etterna folder."),
                     To::AsItWas => format!("Saved {n}."),
                 }
             };

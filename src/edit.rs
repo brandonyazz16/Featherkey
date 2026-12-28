@@ -237,13 +237,25 @@ impl Core {
         self.popup = Popup::None;
         self.preview = false;
         self.typing = false;
+        self.skin_query.clear();
+        self.skin_typing = false;
+        self.show_skin();
         self.scene = Scene::Edit;
         if self.cfg().menu_song && go.is_none() {
             self.audio.stop();
             self.music(Some(from))
         }
     }
+
+    /// Scrolls the list of skins to the one in use. It has two beside each other, under the plain look.
+    fn show_skin(&mut self) {
+        let skin = &self.cfg().skin;
+        let at = self.st().skins.iter().position(|s| s.id == *skin).map_or(0, |i| i + 1);
+        self.skin_to = ((at / 2) as f32 - 2.).max(0.) * 44.
+    }
+
     pub(super) fn customize_done(&mut self) {
+        self.skin_typing = false;
         self.keep_edit();
         if let Some(e) = self.edit.take() {
             self.old_thumbs.extend(e.first)
@@ -283,6 +295,16 @@ impl Core {
     pub(super) fn edit_key(&mut self, name: &str, _again: bool) {
         let ctrl = self.mods_down.0;
         let m = if self.mods_down.1 { 10. } else { 1. };
+        if self.skin_typing {
+            match name {
+                "Escape" => self.skin_typing = false,
+                "Backspace" => {
+                    self.skin_query.pop();
+                }
+                _ => {}
+            }
+            return;
+        }
         if name == "KeyZ" && ctrl {
             return self.undo();
         }
@@ -723,8 +745,9 @@ impl Core {
         {
             let over = self.ui.over(px, top, pw, view);
             let d = self.ui.wheel;
+            let inner = std::mem::take(&mut self.list_over);
             let e = self.edit.as_mut().unwrap();
-            if over {
+            if over && !inner {
                 e.scroll_to -= d
             }
             let end = (e.end - view).max(0.);
@@ -743,13 +766,21 @@ impl Core {
         let start = top - (self.edit.as_ref().unwrap().scroll * p.zoom).round() / p.zoom;
         let mut y = start;
         // skin
-        let ids: Vec<(String, String)> = std::iter::once((String::new(), "Plain".into()))
-            .chain(self.st().skins.iter().map(|s| (s.id.clone(), s.name.clone())))
-            .collect();
-        let at = ids.iter().position(|x| x.0 == set.skin).unwrap_or(0);
+        let count = self.st().skins.len() + 1;
+        let at = self
+            .st()
+            .skins
+            .iter()
+            .position(|s| s.id == set.skin)
+            .map_or(0, |i| i + 1);
+        // the plain look comes first
+        let skin = |st: &Store, i: usize| match i.checked_sub(1) {
+            Some(i) => (st.skins[i].id.clone(), st.skins[i].name.clone()),
+            None => (String::new(), "Plain".to_string()),
+        };
         p.text("Skin", x, y + 10., 15., false, SOFT, Align::Left);
         p.text(
-            &format!("{} of {}", at + 1, ids.len()),
+            &format!("{} of {}", at + 1, count),
             x + w,
             y + 10.,
             14.,
@@ -760,30 +791,42 @@ impl Core {
         y += 24.;
         let mut to = None;
         if self.icon(p, x, y, 44., 42., Icon::Left, false, true) {
-            to = Some((at + ids.len() - 1) % ids.len())
+            to = Some((at + count - 1) % count)
         }
-        if ids.len() > 1 && !self.ui.off {
-            for (bx, i) in [(x, at + ids.len() - 1), (x + w - 44., at + 1)] {
+        if count > 1 && !self.ui.off {
+            for (bx, i) in [(x, at + count - 1), (x + w - 44., at + 1)] {
                 if self.ui.over(bx, y, 44., 42.) {
-                    self.peek_at(&ids[i % ids.len()].0.clone(), px, px + pw)
+                    self.peek_at(&skin(self.st(), i % count).0, px, px + pw)
                 }
             }
         }
         if self.icon(p, x + w - 44., y, 44., 42., Icon::Right, false, true) {
-            to = Some((at + 1) % ids.len())
+            to = Some((at + 1) % count)
         }
-        let tw = p.text_width(&ids[at].1, 17., true);
+        let name = skin(self.st(), at).1;
+        let tw = p.text_width(&name, 17., true);
         if tw < w - 104. {
-            p.text(&ids[at].1, x + w / 2., y + 21., 17., true, WHITE, Align::Center)
+            p.text(&name, x + w / 2., y + 21., 17., true, WHITE, Align::Center)
         } else {
-            p.text_in(&ids[at].1, x + 52., y + 21., w - 104., 17., true, WHITE)
+            p.text_in(&name, x + 52., y + 21., w - 104., 17., true, WHITE)
         }
         if let Some(i) = to {
             self.keep_edit();
-            self.set().skin = ids[i].0.clone();
+            self.set().skin = skin(self.st(), i).0;
+            self.skin_query.clear();
+            self.show_skin();
             self.save()
         }
-        y += 54.;
+        y += 52.;
+        let high = 48. + (count.div_ceil(2) as f32 * 44. - 6.).min(214.);
+        if let Some(id) = self.skin_list(p, x, y, w - 8., high, 2, &set.skin, false, (px, px + pw)) {
+            if id != set.skin {
+                self.keep_edit();
+                self.set().skin = id;
+                self.save()
+            }
+        }
+        y += high + 14.;
         // parts
         p.text(
             "Drag to move, scroll to resize, pull the dot to turn.",

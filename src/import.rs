@@ -1558,7 +1558,7 @@ impl Store {
             };
             let named = skin::named_files(&ini);
             let pic = |p: &str| matches!(ext(p).as_str(), "png" | "jpg" | "jpeg");
-            let q = Regex::new(r"^(4k|7k)/(hitobjects|receptors|lighting|stage)/.*\.png$|^judgements/.*\.png$|^numbers/(combo|score)-.*\.png$|^sfx/sound-(hit|combobreak)\.\w+$").unwrap();
+            let q = Regex::new(r"^[4-7]k/(hitobjects|receptors|lighting|stage)/.*\.png$|^judgements/.*\.png$|^numbers/(combo|score)-.*\.png$|^sfx/sound-(hit|combobreak)\.\w+$").unwrap();
             let other = Regex::new(r"^(cursor|slider|spinner|followpoint|hitcircle|approachcircle|reversearrow|fruit|taiko|pippidon|selection-|mode-|menu|button-|ranking-|pause-|play-|section-|count\d|go[.@]|ready|star|songselect|scoreentry|inputoverlay|hit(0|50|100|300)|lighting[.@]|particle|options|target|welcome|multi-|masking|comboburst|fail-|arrow-|scorebar|default-|key-|match-)").unwrap();
             let snd = Regex::new(r"^((normal|soft|drum)-hitnormal|combobreak)\.(wav|ogg|mp3)$").unwrap();
             let title = if kind == "quaver" {

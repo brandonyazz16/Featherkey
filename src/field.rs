@@ -626,7 +626,21 @@ fn digits(p: &mut Pen, set: &[Part], over: f32, t: &str, x: f32, y: f32, s: f32)
     if l.is_empty() {
         return true;
     }
-    let z = s / l.iter().fold(0f32, |a, i| a.max(i.height));
+    // some skins have tiny numbers in tall, mostly empty pictures: then only the part with the numbers counts
+    let tall = l.iter().fold(0f32, |a, i| a.max(i.height));
+    let top = l
+        .iter()
+        .fold(tall, |a, i| a.min((tall - i.height) / 2. + i.bounds[1] * i.height));
+    let bottom = l
+        .iter()
+        .fold(0f32, |a, i| a.max((tall - i.height) / 2. + i.bounds[3] * i.height));
+    let (high, y_off) = if bottom - top < tall / 2. {
+        ((bottom - top) * 1.2, (top + bottom - tall) / 2.)
+    } else {
+        (tall, 0.)
+    };
+    let z = s / high;
+    let y = y - y_off * z;
     let o = over * z;
     let w = l.iter().map(|i| i.width * z).sum::<f32>() - o * (l.len() - 1) as f32;
     let mut q = x - w / 2.;
@@ -1167,11 +1181,16 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
                 } else {
                     (if q.flash_width > 0. { q.flash_width } else { q.column }) / 30. * 0.625 * z
                 } * o.size;
+                // Quaver puts them on the middle of the receptor
+                let middle = match s.receptors[c].has() {
+                    Some(key) if qv => hit - q.hit_offset * z + key[0].height / key[0].width * w / 2.,
+                    _ => hit,
+                };
                 img(
                     p,
                     i,
                     mid(c),
-                    hit - if qv { q.hit_offset * z - w / 2. } else { 0. } - i.height * v / 2. + o.dy,
+                    middle - i.height * v / 2. + o.dy,
                     i.width * v,
                     i.height * v,
                     false,

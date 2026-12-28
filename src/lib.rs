@@ -11,6 +11,7 @@ pub mod export;
 
 pub mod field;
 
+pub mod flat;
 pub mod forge;
 
 pub mod game;
@@ -29,4 +30,6 @@ pub mod skin;
 
 pub mod store;
 
+pub mod to_etterna;
+pub mod to_quaver;
 pub mod ui;

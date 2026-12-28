@@ -1,0 +1,433 @@
+//! Turns an osu! skin into one for Etterna. Its lanes are 64 wide and everything sits on the middle of the receptor.
+//! Its skins are small programs; this one only says which picture goes where.
+use crate::{
+    flat::{join, rows, sheet, Board, Files, Flat},
+    skin::Skin,
+};
+use image::{imageops, RgbaImage};
+
+/// How wide a lane is.
+const LANE: f32 = 64.;
+/// How many pixels a unit gets.
+const SHARP: f32 = 4.;
+/// How long a frame of osu! is shown.
+const FRAME: f32 = 1. / 60.;
+
+/// The lanes of Etterna's 4 and 6 key modes: the key count they come from, the lane there, and their names.
+const LANES: [(usize, usize, &str); 6] = [
+    (4, 0, "Left"),
+    (4, 1, "Down"),
+    (4, 2, "Up"),
+    (4, 3, "Right"),
+    (6, 1, "UpLeft"),
+    (6, 4, "UpRight"),
+];
+
+/// Which frames of an animation to use, and how long all of it takes. It is at most 8 long, so the sheet stays small.
+struct Frames {
+    count: usize,
+    seconds: f32,
+}
+
+impl Frames {
+    fn of(length: usize) -> Frames {
+        Frames {
+            count: length.clamp(1, 8),
+            seconds: length.max(1) as f32 * FRAME,
+        }
+    }
+}
+
+/// `colors` is the skin once more for each beat color after the first, or nothing if it has none.
+pub fn skin(skin: &Skin, colors: &[Skin]) -> Result<Files, String> {
+    let mut files = Files::default();
+    // Etterna can't use a skin with a space in its folder's name
+    let name = crate::export::file_safe(&skin.name)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("_");
+    let top = format!("NoteSkins/dance/{name}");
+    let pair = |s| [Flat::new(s, 4), Flat::new(s, 6)];
+    // the skin itself is the color for notes on the beat
+    let all: Vec<[Flat; 2]> = std::iter::once(skin).chain(colors).map(pair).collect();
+    let [four, _] = &all[0];
+    let mut seconds = [FRAME; 2];
+    for (keys, lane, dir) in LANES {
+        let set = (keys == 6) as usize;
+        let flat = &all[0][set];
+        let scale = LANE / flat.whole;
+        for (i, (slot, part)) in [("note", "Tap Note"), ("head", "Hold Head")].iter().enumerate() {
+            let flats: Vec<&Flat> = all.iter().map(|x| &x[set]).collect();
+            let time = notes(
+                &flats,
+                &format!("{slot}{lane}"),
+                &format!("{top}/_{dir} {part}"),
+                &mut files,
+            )?;
+            files.text(
+                format!("{top}/{dir} {part}.lua"),
+                &animation(&format!("_{dir}"), part, &time),
+            );
+            seconds[i] = seconds[i].max(time.seconds)
+        }
+        holds(flat, lane, scale, &format!("{top}/{dir}"), &mut files)?;
+        receptors(flat, lane, scale, &format!("{top}/_{dir}"), &mut files)?;
+        files.text(format!("{top}/{dir} Receptor.lua"), &RECEPTOR.replace("DIR", dir))
+    }
+    let flash = explosion(four, "flashn", &format!("{top}/Down Tap Explosion Bright"), &mut files)?;
+    let holding = explosion(four, "flashl", &format!("{top}/Down Hold Explosion"), &mut files)?;
+    files.text(
+        format!("{top}/NoteSkin.lua"),
+        &SKIN
+            .replace("FLASH", if flash { "false" } else { "true" })
+            .replace("HOLDING", if holding { "false" } else { "true" }),
+    );
+    files.text(format!("{top}/metrics.ini"), &metrics(seconds, colors.len() + 1));
+    hit_names(four, &name, &mut files)?;
+    Ok(files)
+}
+
+/// The size of a picture goes into its name: how many frames beside and under each other, and how big it all is.
+fn named(path: &str, across: usize, down: usize, w: f32, h: f32) -> String {
+    format!(
+        "{path} {across}x{down} (res {:.0}x{:.0}).png",
+        w * across as f32,
+        h * down as f32
+    )
+}
+
+/// A note in all its colors, one under the other, with the frames of its animation beside each other.
+fn notes(flats: &[&Flat], slot: &str, path: &str, files: &mut Files) -> Result<Frames, String> {
+    let cuts: Vec<_> = flats.iter().map(|flat| flat.all(slot)).collect();
+    let time = Frames::of(cuts.iter().map(|x| x.len()).max().unwrap_or(1));
+    let scale = |flat: &Flat| LANE / flat.whole;
+    let highest = flats
+        .iter()
+        .zip(&cuts)
+        .flat_map(|(flat, frames)| frames.iter().map(|cut| flat.high(cut) * scale(flat)))
+        .fold(1f32, f32::max);
+    // colors are picked by moving the picture, which only fits if its height is a power of two; one unit of air keeps
+    // a color from leaking into the next one
+    let (high, sharp) = if flats.len() > 1 {
+        let high = ((highest + 1.).ceil().max(LANE) as u32).next_power_of_two() as f32;
+        (high, (512. / high).min(if time.count > 1 { 2. } else { SHARP }))
+    } else {
+        (
+            (highest.max(LANE) / 2.).ceil() * 2.,
+            if time.count > 1 { 2. } else { SHARP },
+        )
+    };
+    let cells: Vec<Vec<RgbaImage>> = flats
+        .iter()
+        .zip(&cuts)
+        .map(|(flat, frames)| {
+            let wide = flat.column * scale(flat);
+            (0..time.count)
+                .map(|i| {
+                    let board = Board::new(LANE, high, sharp);
+                    match frames.get(i * frames.len() / time.count) {
+                        Some(cut) => {
+                            let h = flat.high(cut) * scale(flat);
+                            board.put(&cut.0, (LANE - wide) / 2., (high - h) / 2., wide, h).picture
+                        }
+                        None => board.picture,
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    files.picture(named(path, time.count, flats.len(), LANE, high), &sheet(&cells))?;
+    Ok(time)
+}
+
+/// Says which frames to show, or a sheet of colors would run through all of them.
+fn animation(button: &str, element: &str, time: &Frames) -> String {
+    let mut lua = format!("return Def.Sprite {{\n\tTexture = NOTESKIN:GetPath(\"{button}\", \"{element}\"),\n");
+    for i in 0..time.count {
+        lua += &format!(
+            "\tFrame{i:04} = {i},\n\tDelay{i:04} = {:.4},\n",
+            time.seconds / time.count as f32
+        )
+    }
+    lua + "}\n"
+}
+
+/// A hold runs down: the body, then an end that reaches from half a lane before its middle to half a lane past it.
+fn holds(flat: &Flat, lane: usize, scale: f32, path: &str, files: &mut Files) -> Result<(), String> {
+    let wide = flat.column * scale;
+    let x = (LANE - wide) / 2.;
+    let empty = || Board::new(LANE, LANE, SHARP);
+    let mut body = match flat.bodies(lane).first() {
+        Some(body) => empty().put(body, x, 0., wide, LANE).picture,
+        None => empty().picture,
+    };
+    // the end points up in osu! and down here
+    let mut end = match flat.end(lane) {
+        Some((picture, high)) => {
+            let low = LANE / 2. + flat.note_height * scale / 2.;
+            empty().put(&picture, x, low - high * scale, wide, high * scale).picture
+        }
+        None => empty().picture,
+    };
+    let middle = body.height() / 2;
+    join(&mut body, &mut end, middle);
+    imageops::flip_vertical_in_place(&mut end);
+    let mut half = body.clone();
+    for (_, y, pixel) in half.enumerate_pixels_mut() {
+        if y >= middle {
+            *pixel = image::Rgba([0; 4])
+        }
+    }
+    imageops::overlay(&mut half, &end, 0, 0);
+    files.picture(named(&format!("{path} Hold Body Active"), 1, 1, LANE, LANE), &body)?;
+    files.picture(named(&format!("{path} Hold BottomCap Active"), 1, 1, LANE, LANE), &half)
+}
+
+fn receptors(flat: &Flat, lane: usize, scale: f32, path: &str, files: &mut Files) -> Result<(), String> {
+    let wide = flat.column * scale;
+    let middle = flat.hit_line - flat.note_height / 2.;
+    let reach = flat
+        .receptors()
+        .map_or(32., |(top, bottom)| (middle - top).max(bottom - middle) * scale);
+    let high = reach.clamp(32., 256.).ceil() * 2.;
+    for (slot, name) in [("key", "Go Receptor"), ("keyd", "Press Receptor")] {
+        let board = Board::new(LANE, high, SHARP);
+        let board = match flat.receptor(&format!("{slot}{lane}")) {
+            Some((picture, top, h)) => {
+                let y = high / 2. + (top - middle) * scale;
+                board.put(&picture, (LANE - wide) / 2., y, wide, h * scale)
+            }
+            None => board,
+        };
+        files.picture(named(&format!("{path} {name}"), 1, 1, LANE, high), &board.picture)?
+    }
+    Ok(())
+}
+
+/// The brightest frame of a flash. Etterna fades it out by itself.
+fn explosion(flat: &Flat, slot: &str, path: &str, files: &mut Files) -> Result<bool, String> {
+    let frames = flat.all(slot);
+    let bright = |picture: &RgbaImage| {
+        picture
+            .pixels()
+            .map(|p| p[3] as u64 * (p[0] as u64 + p[1] as u64 + p[2] as u64))
+            .sum::<u64>()
+    };
+    let brightest = frames
+        .iter()
+        .filter(|cut| rows(&cut.0).is_some())
+        .max_by_key(|cut| bright(&cut.0));
+    let Some((picture, w, h)) = brightest else {
+        return Ok(false);
+    };
+    let scale = LANE / flat.whole;
+    let big = flat.flash_scale() * scale;
+    let (w, h) = ((w * big).ceil().clamp(2., 512.), (h * big).ceil().clamp(2., 512.));
+    // osu! has its middle on the hit line, half a note further down
+    let low = (flat.note_height * scale).round();
+    let board = Board::new(w, h + low, 2.).put(picture, 0., low, w, h);
+    files.picture(named(path, 1, 1, w, h + low), &board.picture)?;
+    Ok(true)
+}
+
+/// The words for each hit are no part of a noteskin; you pick them on their own.
+fn hit_names(flat: &Flat, name: &str, files: &mut Files) -> Result<(), String> {
+    // the frame that shows the most, since a first one is often still growing
+    let hits: Vec<_> = ["300g", "300", "200", "100", "50", "0"]
+        .iter()
+        .map(|hit| {
+            let seen = |picture: &RgbaImage| picture.pixels().map(|p| p[3] as u64).sum::<u64>();
+            flat.all(&format!("hit{hit}"))
+                .into_iter()
+                .filter(|cut| rows(&cut.0).is_some())
+                .max_by_key(|cut| seen(&cut.0))
+        })
+        .collect();
+    if hits.iter().flatten().count() == 0 {
+        return Ok(());
+    }
+    // "Doubleres" is two pixels for each unit of a screen 480 high
+    let scale = 0.625 * 2.;
+    let size = |pick: fn(&(RgbaImage, f32, f32)) -> f32| hits.iter().flatten().map(pick).fold(1f32, f32::max);
+    let even = |v: f32| (v * scale / 2.).ceil() * 2.;
+    let (w, h) = (even(size(|x| x.1)).min(1024.), even(size(|x| x.2)).min(512.));
+    let cells: Vec<Vec<RgbaImage>> = hits
+        .iter()
+        .map(|hit| {
+            let board = Board::new(w, h, 1.);
+            vec![match hit {
+                Some((picture, pw, ph)) => {
+                    let (pw, ph) = (pw * scale, ph * scale);
+                    board.put(picture, (w - pw) / 2., (h - ph) / 2., pw, ph).picture
+                }
+                None => board.picture,
+            }]
+        })
+        .collect();
+    files.picture(format!("Assets/Judgments/{name} 1x6 (Doubleres).png"), &sheet(&cells))
+}
+
+const RECEPTOR: &str = r#"return Def.ActorFrame {
+	Def.Sprite {
+		Texture = NOTESKIN:GetPath("_DIR", "Go Receptor"),
+		InitCommand = function(self) self:visible(true) end,
+		PressCommand = function(self) self:visible(false) end,
+		LiftCommand = function(self) self:visible(true) end
+	},
+	Def.Sprite {
+		Texture = NOTESKIN:GetPath("_DIR", "Press Receptor"),
+		InitCommand = function(self) self:visible(false) end,
+		PressCommand = function(self) self:visible(true) end,
+		LiftCommand = function(self) self:visible(false) end
+	}
+}
+"#;
+
+const SKIN: &str = r#"-- Made in Featherkey. Every lane has its own pictures, so nothing is turned or shared.
+local skin = {}
+
+skin.ButtonRedir = {
+	Center = "Down"
+}
+
+skin.ElementRedir = {
+	["Tap Fake"] = "Tap Note",
+	["Tap Explosion Dim"] = "Tap Explosion Bright",
+	["Roll Explosion"] = "Hold Explosion",
+	["Hold Body Inactive"] = "Hold Body Active",
+	["Hold Bottomcap Inactive"] = "Hold Bottomcap Active",
+	["Roll Body Active"] = "Hold Body Active",
+	["Roll Body Inactive"] = "Hold Body Active",
+	["Roll Bottomcap Active"] = "Hold Bottomcap Active",
+	["Roll Bottomcap Inactive"] = "Hold Bottomcap Active"
+}
+
+skin.Blank = {
+	["Tap Explosion Bright"] = FLASH,
+	["Tap Explosion Dim"] = FLASH,
+	["Hold Explosion"] = HOLDING,
+	["Roll Explosion"] = HOLDING,
+	["Hold Topcap Active"] = true,
+	["Hold Topcap Inactive"] = true,
+	["Roll Topcap Active"] = true,
+	["Roll Topcap Inactive"] = true,
+	["Hold Tail Active"] = true,
+	["Hold Tail Inactive"] = true,
+	["Roll Tail Active"] = true,
+	["Roll Tail Inactive"] = true
+}
+
+function skin.Load()
+	local sButton = Var "Button"
+	local sElement = Var "Element"
+
+	if skin.Blank[sElement] then
+		if Var "SpriteOnly" then
+			return LoadActor(NOTESKIN:GetPath("", "_blank"))
+		end
+		return Def.Actor {}
+	end
+
+	local Button = skin.ButtonRedir[sButton] or sButton
+	local Element = skin.ElementRedir[sElement] or sElement
+	if string.find(sElement, "Head") then
+		Element = "Hold Head"
+	end
+	if string.find(sElement, "Explosion") and sElement ~= "Explosion" then
+		Button = "Down"
+	end
+
+	return LoadActor(NOTESKIN:GetPath(Button, Element))
+end
+
+return skin
+"#;
+
+/// `seconds` is how long the animation of a note and of the head of a hold takes. A hold's body stops half a lane
+/// before its end, where the end picture starts.
+fn metrics(seconds: [f32; 2], colors: usize) -> String {
+    let mut ini: Vec<String> = [
+        "[Global]",
+        "FallbackNoteSkin=common",
+        "",
+        "[NoteDisplay]",
+        "AnimationIsBeatBased=0",
+    ]
+    .map(String::from)
+    .to_vec();
+    for part in [
+        "TapNote",
+        "HoldHead",
+        "HoldTopCap",
+        "HoldBody",
+        "HoldBottomCap",
+        "HoldTail",
+        "RollHead",
+        "RollTopCap",
+        "RollBody",
+        "RollBottomCap",
+        "RollTail",
+        "TapFake",
+    ] {
+        let head = part.ends_with("Head");
+        let note = head || matches!(part, "TapNote" | "TapFake");
+        let length = if note { seconds[head as usize] } else { 1. };
+        let next_color = if note && colors > 1 { 1. / colors as f32 } else { 0. };
+        ini.push(format!("{part}AnimationLength={length:.4}"));
+        ini.push(format!("{part}AnimationIsVivid=0"));
+        ini.push(format!("{part}AdditionTextureCoordOffsetX=0"));
+        ini.push(format!("{part}AdditionTextureCoordOffsetY=0"));
+        ini.push(format!("{part}NoteColorTextureCoordSpacingX=0"));
+        ini.push(format!("{part}NoteColorTextureCoordSpacingY={next_color}"));
+        ini.push(format!("{part}NoteColorCount={colors}"));
+        ini.push(format!("{part}NoteColorType=Denominator"))
+    }
+    ini.extend(
+        [
+            "DrawHoldHeadForTapsOnSameRow=1",
+            "DrawRollHeadForTapsOnSameRow=1",
+            "TapHoldRollOnRowMeansHold=1",
+            "StartDrawingHoldBodyOffsetFromHead=0",
+            "StopDrawingHoldBodyOffsetFromTail=-32",
+            "HoldLetGoGrayPercent=0.25",
+            "UseLighting=0",
+            "HoldHeadIsAboveWavyParts=1",
+            "HoldTailIsAboveWavyParts=1",
+            "HoldActiveIsAddLayer=0",
+            "FlipHoldBodyWhenReverse=1",
+            "FlipHeadAndTailWhenReverse=0",
+            "TopHoldAnchorWhenReverse=1",
+            "",
+        ]
+        .map(String::from),
+    );
+    for section in ["GhostArrowDim", "GhostArrowBright"] {
+        ini.push(format!("[{section}]"));
+        for name in ["None", "HitMine", "AvoidMine", "Miss", "LetGo"] {
+            ini.push(format!("{name}Command="))
+        }
+        for name in ["W5", "W4", "W3", "W2", "W1", "Held"] {
+            ini.push(format!(
+                "{name}Command=stoptweening;blend,'BlendMode_Add';diffuse,1,1,1,1;zoom,1;linear,0.2;diffusealpha,0"
+            ))
+        }
+        ini.push(String::new())
+    }
+    ini.push("[ReceptorArrow]".into());
+    for name in ["None", "Press", "Lift", "W5", "W4", "W3", "W2", "W1"] {
+        ini.push(format!("{name}Command="))
+    }
+    ini.extend(
+        [
+            "",
+            "[HoldGhostArrow]",
+            "HoldingOnCommand=visible,true",
+            "HoldingOffCommand=visible,false",
+            "RollOnCommand=visible,true",
+            "RollOffCommand=visible,false",
+            "",
+        ]
+        .map(String::from),
+    );
+    ini.join("\n")
+}

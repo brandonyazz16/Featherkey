@@ -1,6 +1,6 @@
 [package]
 name = "featherkey"
-version = "1.0.7"
+version = "1.0.8"
 edition = "2021"
 license = "MIT"
 description = "A small, fast 4K/5K/6K rhythm game"

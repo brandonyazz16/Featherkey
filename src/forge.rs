@@ -152,7 +152,7 @@ fn onto(im: &RgbaImage, w: u32, h: u32, iw: u32, ih: u32, x: i64, y: i64) -> Rgb
 }
 
 /// Resizes without dark edges around see-through parts.
-fn soft(im: &RgbaImage, w: u32, h: u32) -> RgbaImage {
+pub fn soft(im: &RgbaImage, w: u32, h: u32) -> RgbaImage {
     let mut f = image::Rgba32FImage::new(im.width(), im.height());
     for (a, b) in im.pixels().zip(f.pixels_mut()) {
         let q = a[3] as f32 / 255.;
@@ -182,7 +182,7 @@ fn soft(im: &RgbaImage, w: u32, h: u32) -> RgbaImage {
 }
 
 /// A number the way osu! reads it without complaints.
-fn short(v: f32) -> String {
+pub fn short(v: f32) -> String {
     let v = (v * 100.).round() / 100.;
     if v.fract() == 0. {
         format!("{v:.0}")
@@ -198,6 +198,18 @@ pub fn build(
     name: &str,
     pick: &HashMap<&'static str, Source>,
     line_up: bool,
+) -> Result<(), String> {
+    build_color(dir, id, name, pick, line_up, 0)
+}
+
+/// The same with notes in the color for one part of the beat, for skins that color them that way; 0 is on the beat.
+fn build_color(
+    dir: &Path,
+    id: &str,
+    name: &str,
+    pick: &HashMap<&'static str, Source>,
+    line_up: bool,
+    color: usize,
 ) -> Result<(), String> {
     let _ = fs::remove_dir_all(dir);
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -232,8 +244,16 @@ pub fn build(
             pick.get(p).map(|s| {
                 let look = s.looks[ki].clone();
                 let set = s.skin.setup(k);
+                let mut slots = skin::dressed(&s.skin, k, &look);
+                for lane in 0..k {
+                    for slot in ["note", "head"] {
+                        if let Some(Slot::Has(l)) = slots.get(&format!("{slot}{lane}:{color}")).cloned() {
+                            slots.insert(format!("{slot}{lane}"), Slot::Has(l));
+                        }
+                    }
+                }
                 Side {
-                    slots: skin::dressed(&s.skin, k, &look),
+                    slots,
                     line: 480. * (1. - look.line / 100.),
                     setup: set,
                     look,
@@ -610,6 +630,10 @@ pub fn build(
                         continue;
                     }
                     let qv = s.setup.kind == Kind::Quaver;
+                    let key = s.slots.get("key0").and_then(|x| x.has());
+                    let key_high = key
+                        .and_then(|l| skin::cut_out(&s.source.skin, &l[0]))
+                        .map_or(cw, |(_, w, h)| h / w * cw);
                     let f = |im: RgbaImage, w: f32, h: f32| {
                         let v = z * if qv {
                             s.setup.flash_scale[(slot == "flashl") as usize] * 480. / 1080.
@@ -621,7 +645,7 @@ pub fn build(
                             ((h * v / 0.625 * 2.).round() as u32).max(1),
                         );
                         let down = if qv {
-                            ((cw / 2. - s.setup.hit_offset) / 0.625 * 2.).round() as i64
+                            ((key_high / 2. - s.setup.hit_offset) / 0.625 * 2.).round() as i64
                         } else {
                             (-(nh / 2.) / 0.625 * 2.).round() as i64
                         };
@@ -902,18 +926,41 @@ pub fn export(st: &Store, s: &Arc<Skin>, game: To, to: &Path) -> Result<(), Stri
     if game == To::AsItWas && !(s.kind == Kind::Osu && s.made_here()) {
         return pack(s, to);
     }
-    let d = st.dir.join("making").join("export");
-    let one = Source::new(st, s);
-    let pick: HashMap<_, _> = PARTS.iter().map(|p| (p.0, one.clone())).collect();
-    build(&d, "skin:export", &s.name, &pick, st.settings.line_up)?;
-    let k = Skin::open(d.clone()).ok_or("The skin could not be built.")?;
-    let r = match game {
-        To::Quaver => for_quaver(&k, &one.looks[0], to),
-        To::Etterna => for_etterna(&k, to),
-        _ => pack(&k, to),
+    let making = st.dir.join("making").join("export");
+    let _ = fs::remove_dir_all(&making);
+    let source = Source::new(st, s);
+    let make = |name: &str, parts: &[&'static str], color: usize| {
+        let pick = parts.iter().map(|&part| (part, source.clone())).collect();
+        let dir = making.join(name);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        build_color(&dir, "skin:export", &s.name, &pick, st.settings.line_up, color)?;
+        Skin::open(dir).ok_or("The skin could not be built.".to_string())
     };
-    let _ = fs::remove_dir_all(&d);
-    r
+    let done = (|| {
+        let whole = make("whole", &PARTS.map(|p| p.0), 0)?;
+        if matches!(game, To::Osu | To::AsItWas) {
+            return pack(&whole, to);
+        }
+        // osu! has no beat colors, so each one becomes a skin of its own on the way
+        let colored = [4, 5, 6]
+            .iter()
+            .zip(&source.looks)
+            .any(|(&k, look)| skin::dressed(s, k, look).keys().any(|slot| slot.contains(':')));
+        let colors = if colored {
+            (1..8)
+                .map(|color| make(&format!("color{color}"), &["notes", "holds"], color))
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            vec![]
+        };
+        let files = match game {
+            To::Quaver => crate::to_quaver::skin(&whole, &colors, &source.looks[0])?,
+            _ => crate::to_etterna::skin(&whole, &colors)?,
+        };
+        write_zip(to, &files.0)
+    })();
+    let _ = fs::remove_dir_all(&making);
+    done
 }
 
 fn write_zip(to: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
@@ -929,759 +976,4 @@ fn write_zip(to: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
     }
     z.finish().map_err(|e| e.to_string())?;
     fs::rename(&part, to).map_err(|e| e.to_string())
-}
-
-fn png(im: &RgbaImage) -> Result<Vec<u8>, String> {
-    let mut b = std::io::Cursor::new(vec![]);
-    im.write_to(&mut b, image::ImageFormat::Png)
-        .map_err(|e| e.to_string())?;
-    Ok(b.into_inner())
-}
-
-/// An osu! skin laid out in its own 480 units, for turning into another game's. The bottom of a note touches `hp`.
-struct Flat<'a> {
-    skin: &'a Skin,
-    slots: Slots,
-    set: Setup,
-    look: Look,
-    column: f32,
-    whole: f32,
-    hit_line: f32,
-    note_height: f32,
-}
-
-type Cut = (RgbaImage, f32, f32);
-
-impl<'a> Flat<'a> {
-    fn new(s: &'a Skin, k: usize) -> Flat<'a> {
-        let (slots, set, look) = (s.slots(k), s.setup(k), s.look(k));
-        let (w, whole, hp) = (set.column, set.column + set.spacing, 480. * (1. - look.line / 100.));
-        let mut f = Flat {
-            skin: s,
-            slots,
-            set,
-            look,
-            column: w,
-            whole,
-            hit_line: hp,
-            note_height: w,
-        };
-        f.note_height = f.tall("note0").unwrap_or(w).clamp(2., 480.);
-        f
-    }
-
-    fn all(&self, slot: &str) -> Vec<Cut> {
-        self.slots.get(slot).and_then(|x| x.has()).map_or(vec![], |l| {
-            l.iter()
-                .filter_map(|x| skin::cut_out(self.skin, x))
-                .filter(|c| c.0.width() * c.0.height() > 4)
-                .collect()
-        })
-    }
-
-    fn first(&self, slot: &str) -> Option<Cut> {
-        self.all(slot).into_iter().next()
-    }
-
-    /// How high a note, head or tail is.
-    fn tall(&self, slot: &str) -> Option<f32> {
-        self.first(slot).map(|c| c.2 * self.set.note_scale_width / c.1)
-    }
-
-    /// The piece of a hold's body that repeats, one column wide and one high.
-    fn body(&self, c: usize) -> Option<RgbaImage> {
-        let (im, w, h) = self.first(&format!("body{c}"))?;
-        let (iw, ih) = im.dimensions();
-        if h <= w * 1.5 {
-            return Some(im);
-        }
-        let q = (iw as f32 * w / w) as u32;
-        let q = q.clamp(1, ih);
-        Some(imageops::crop_imm(&im, 0, (ih - q) / 2, iw, q).to_image())
-    }
-
-    /// The end of a hold, pointing up, with its bottom where a note's would be, and how high it is. The body stops
-    /// half a note above that. Some skins draw the end into a very long body; then it is cut out of there.
-    fn end(&self, c: usize) -> Option<(RgbaImage, f32)> {
-        if let Some((mut im, w, h)) = self.first(&format!("tail{c}")) {
-            if self.set.flip {
-                imageops::flip_vertical_in_place(&mut im)
-            }
-            if rows(&im).is_some() {
-                return Some((im, h * self.set.note_scale_width / w));
-            }
-        }
-        let (im, w, h) = self.first(&format!("body{c}"))?;
-        if h < w * 3. {
-            return None;
-        }
-        let (iw, ih) = im.dimensions();
-        let top = (0..ih).find(|&y| (0..iw).any(|x| im.get_pixel(x, y)[3] > 30))?;
-        let part = (iw / 2).max(1);
-        if top + part * 2 > ih {
-            return None;
-        }
-        let wide = |y: u32| (0..iw).filter(|&x| im.get_pixel(x, y)[3] > 30).count() as f32;
-        if wide(top) > wide(top + part) * 0.9 {
-            return None;
-        }
-        let q = iw as f32 / self.column;
-        let below = (self.note_height / 2. * q).round() as u32;
-        let mut o = RgbaImage::new(iw, below + part);
-        imageops::replace(&mut o, &imageops::crop_imm(&im, 0, top, iw, part).to_image(), 0, 0);
-        Some((o, self.note_height / 2. + self.column / 2.))
-    }
-
-    /// A receptor and where its top is.
-    fn key(&self, slot: &str) -> Option<(RgbaImage, f32, f32)> {
-        let (im, _, h) = self.all(slot).pop()?;
-        let full = h * 0.625;
-        Some((im, 480. - full, full))
-    }
-
-    /// The part of the screen all receptors fit in.
-    fn keys(&self, k: usize) -> Option<(f32, f32)> {
-        let mut o: Option<(f32, f32)> = None;
-        for c in 0..k {
-            for j in ["key", "keyd"] {
-                if let Some((im, top, full)) = self.key(&format!("{j}{c}")) {
-                    let r = rows(&im)?;
-                    let (a, b) = (top + r.0 * full, top + r.1 * full);
-                    o = Some(o.map_or((a, b), |x| (x.0.min(a), x.1.max(b))))
-                }
-            }
-        }
-        o
-    }
-}
-
-/// The rows of a picture that have something in them, from 0 to 1.
-fn rows(im: &RgbaImage) -> Option<(f32, f32)> {
-    let h = im.height();
-    let on = |y: &u32| (0..im.width()).any(|x| im.get_pixel(x, *y)[3] > 4);
-    let a = (0..h).find(on)?;
-    let b = (0..h).rev().find(on)?;
-    Some((a as f32 / h as f32, (b + 1) as f32 / h as f32))
-}
-
-/// An empty picture to put others on, measured in units with `q` pixels each.
-struct Board {
-    picture: RgbaImage,
-    pixels_per_unit: f32,
-}
-
-impl Board {
-    fn new(w: f32, h: f32, q: f32) -> Board {
-        Board {
-            picture: RgbaImage::new(
-                ((w * q).round() as u32).clamp(1, 4096),
-                ((h * q).round() as u32).clamp(1, 4096),
-            ),
-            pixels_per_unit: q,
-        }
-    }
-
-    fn put(mut self, im: &RgbaImage, x: f32, y: f32, w: f32, h: f32, flip: bool) -> Board {
-        let q = self.pixels_per_unit;
-        let (a, b) = (
-            ((w * q).round() as u32).clamp(1, 4096),
-            ((h * q).round() as u32).clamp(1, 16000),
-        );
-        let mut i = if im.dimensions() == (a, b) {
-            im.clone()
-        } else {
-            soft(im, a, b)
-        };
-        if flip {
-            imageops::flip_vertical_in_place(&mut i)
-        }
-        imageops::overlay(&mut self.picture, &i, (x * q).round() as i64, (y * q).round() as i64);
-        self
-    }
-}
-
-/// Quaver measures in 1080 lines and hangs receptors by their size, so everything is drawn again to fit.
-fn for_quaver(s: &Skin, look: &Look, to: &Path) -> Result<(), String> {
-    let f = Flat::new(s, 4);
-    let q = 4.;
-    let px = 1080. / 480.;
-    let mut o: Vec<(String, Vec<u8>)> = vec![];
-    let one = png(&RgbaImage::new(1, 1))?;
-    let n = |v: f32| (v * px).round();
-    let col = n(f.column).max(1.);
-    let mut ini = vec![
-        format!("ColumnSize = {col}"),
-        format!("NotePadding = {}", n(f.whole - f.column)),
-        "WidthForNoteHeightScale = 0".into(),
-        "DefaultSkin = Circles".into(),
-        "ColorObjectsBySnapDistance = False".into(),
-        "UseHitObjectSheet = False".into(),
-        "FlipNoteImagesOnUpscroll = False".into(),
-        "FlipNoteEndImagesOnUpscroll = True".into(),
-        format!(
-            "ReceptorsOverHitObjects = {}",
-            if f.set.keys_under_notes { "False" } else { "True" }
-        ),
-    ];
-    let mut ends = false;
-    for c in 0..4 {
-        let l = c + 1;
-        let mut put = |n: String, b: Vec<u8>| o.push((format!("4k/{n}.png"), b));
-        for (j, name) in [("note", "note-hitobject"), ("head", "note-holdhitobject")] {
-            let b = match f.first(&format!("{j}{c}")) {
-                Some((im, w, h)) => {
-                    let t = h * f.set.note_scale_width / w;
-                    png(&Board::new(f.column, t, q).put(&im, 0., 0., f.column, t, false).picture)?
-                }
-                None => one.clone(),
-            };
-            put(format!("HitObjects/{name}-{l}"), b)
-        }
-        put(
-            format!("HitObjects/note-holdbody-{l}"),
-            match f.body(c) {
-                Some(im) => png(&Board::new(f.column, f.column, q)
-                    .put(&im, 0., 0., f.column, f.column, false)
-                    .picture)?,
-                None => one.clone(),
-            },
-        );
-        // Quaver ends the body in the middle of this picture, osu! in the middle of the head
-        let end = match f.end(c) {
-            Some((im, t)) => {
-                let a = rows(&im).map_or(0., |x| x.0) * t;
-                let high = (t - a + 0.5).max(f.note_height);
-                ends = true;
-                png(&Board::new(f.column, high, q)
-                    .put(&im, 0., high - t, f.column, t, false)
-                    .picture)?
-            }
-            None => one.clone(),
-        };
-        put(format!("HitObjects/note-holdend-{l}"), end);
-    }
-    ini.push(format!("DrawLongNoteEnd = {}", if ends { "True" } else { "False" }));
-    let (a, b) = f.keys(4).unwrap_or((f.hit_line - f.note_height, f.hit_line));
-    let b = b.max(a + 1.);
-    for c in 0..4 {
-        for (j, name) in [("key", "up"), ("keyd", "down")] {
-            let im = f.key(&format!("{j}{c}"));
-            let b = match im {
-                Some((im, top, full)) => png(&Board::new(f.column, b - a, q)
-                    .put(&im, 0., top - a, f.column, full, false)
-                    .picture)?,
-                None => one.clone(),
-            };
-            o.push((format!("4k/Receptors/receptor-{name}-{}.png", c + 1), b))
-        }
-    }
-    let drawn = col * (((b - a) * q).round().max(1.) / (f.column * q).round().max(1.));
-    let below = (1080. - n(b)).round();
-    let hit = f.hit_line * px;
-    ini.push(format!("ReceptorPosOffsetY = {below}"));
-    let hpo = (hit - (1080. - below - drawn)).round();
-    ini.push(format!("HitPosOffsetY = {hpo}"));
-    let hpo = hpo / px;
-    for (j, name) in [("left", "left-border"), ("right", "right-border")] {
-        o.push((
-            format!("4k/Stage/stage-{name}.png"),
-            match f.first(j) {
-                Some((im, w, _)) => png(&soft(&im, ((w * 0.625 * px).round() as u32).clamp(1, 1920), 1080))?,
-                None => one.clone(),
-            },
-        ))
-    }
-    o.push((
-        "4k/Stage/stage-hitposition-overlay.png".into(),
-        match f.first("hint") {
-            Some((im, _, h)) => {
-                let (w, h) = (f.whole * 4., h * 0.625);
-                png(&Board::new(w, (h / 2.).max(1.), px)
-                    .put(&im, 0., 0., w, h, false)
-                    .picture)?
-            }
-            None => one.clone(),
-        },
-    ));
-    o.push(("4k/Stage/stage-distant-overlay.png".into(), one.clone()));
-    {
-        let g = f.look.lane_color;
-        o.push((
-            "4k/Stage/stage-bgmask.png".into(),
-            png(&RgbaImage::from_pixel(32, 32, image::Rgba([g[0], g[1], g[2], 255])))?,
-        ));
-        ini.push(format!("BgMaskAlpha = {}", short(f.set.back_alpha)));
-        ini.push("BgMaskPadding = 0".into())
-    }
-    o.push((
-        "4k/Lighting/column-lighting.png".into(),
-        match f.first("light") {
-            Some((im, _, h)) => {
-                let h = (h * 0.625).min(480.);
-                png(&Board::new(f.column, h, 2.).put(&im, 0., 0., f.column, h, false).picture)?
-            }
-            None => one.clone(),
-        },
-    ));
-    ini.push("ColumnLightingScale = 1".into());
-    ini.push(format!(
-        "ColumnLightingOffsetY = {}",
-        n(f.hit_line - f.set.light_line - hpo)
-    ));
-    for c in 0..4 {
-        let t = f.set.tint[c].map(|v| (v * 255.).round());
-        ini.push(format!("ColumnColor{} = {},{},{}", c + 1, t[0], t[1], t[2]))
-    }
-    // hit flashes: osu! puts them on the hit line, Quaver on the middle of the receptor
-    for (j, name, key) in [
-        ("flashn", "hitlighting", "HitLighting"),
-        ("flashl", "holdlighting", "HoldLighting"),
-    ] {
-        let l = f.all(j);
-        let shown = l.iter().any(|x| rows(&x.0).is_some());
-        if !shown {
-            o.push((format!("4k/Lighting/{name}.png"), one.clone()));
-            ini.push(format!("{key}Scale = 0"));
-            continue;
-        }
-        let v = if f.set.flash_width > 0. {
-            f.set.flash_width
-        } else {
-            f.set.column
-        } / 30.
-            * 0.625;
-        let (mw, mh) = l.iter().fold((1f32, 1f32), |a, x| (a.0.max(x.1), a.1.max(x.2)));
-        let down = hpo - f.column / 2.;
-        let (w, h) = (mw * v, mh * v + 2. * down.abs());
-        let step = l.len().div_ceil(16);
-        let l: Vec<&Cut> = l.iter().step_by(step).collect();
-        let q = (6000. / (w * l.len() as f32)).min(2.25);
-        let (cw, ch) = (((w * q).round() as u32).max(1), ((h * q).round() as u32).max(1));
-        let mut sheet = RgbaImage::new(cw * l.len() as u32, ch);
-        for (i, (im, iw, ih)) in l.iter().enumerate() {
-            let b = Board::new(w, h, q).put(im, (w - iw * v) / 2., (h - ih * v) / 2. + down, iw * v, ih * v, false);
-            imageops::replace(&mut sheet, &b.picture, (cw * i as u32) as i64, 0)
-        }
-        o.push((format!("4k/Lighting/{name}@1x{}.png", l.len()), png(&sheet)?));
-        ini.push(format!("{key}Scale = {:.0}", 100. * px / q));
-        ini.push(format!("{key}Fps = {}", (60 / step).max(1)));
-    }
-    let hits: Vec<(&str, Option<Cut>)> = [
-        ("300g", "marv"),
-        ("300", "perf"),
-        ("200", "great"),
-        ("100", "good"),
-        ("50", "okay"),
-        ("0", "miss"),
-    ]
-    .map(|(a, b)| (b, f.first(&format!("hit{a}"))))
-    .into_iter()
-    .collect();
-    let high = hits.iter().filter_map(|x| x.1.as_ref()).fold(0f32, |a, x| a.max(x.2));
-    for (name, c) in &hits {
-        match c {
-            Some((im, w, h)) => {
-                let q = (im.width() as f32 / w).clamp(1., 4.);
-                o.push((
-                    format!("Judgements/judge-{name}.png"),
-                    png(&Board::new(*w, high, q)
-                        .put(im, 0., (high - h) / 2., *w, *h, false)
-                        .picture)?,
-                ))
-            }
-            None if high > 0. => o.push((format!("Judgements/judge-{name}.png"), one.clone())),
-            _ => {}
-        }
-    }
-    if high > 0. {
-        ini.push(format!("JudgementHitBurstScale = {}", n(high * 0.625)))
-    }
-    ini.push(format!("JudgementBurstPosY = {:.0}", (look.judge.y - 0.5) * 1080.));
-    for (j, over, key, on, ends) in [
-        (
-            "combo",
-            f.set.number_overlap[0],
-            "ComboDisplayScale",
-            look.combo.on,
-            vec![],
-        ),
-        (
-            "score",
-            f.set.number_overlap[1],
-            "AccuracyDisplayScale",
-            look.score.on,
-            vec![(".", "decimal"), ("%", "percent")],
-        ),
-    ] {
-        let mut all: Vec<(String, String)> = (0..10).map(|i| (i.to_string(), i.to_string())).collect();
-        all.extend(ends.iter().map(|x| (x.0.to_string(), x.1.to_string())));
-        let l: Vec<(String, Cut)> = all
-            .into_iter()
-            .filter_map(|(a, b)| f.first(&format!("{j}{a}")).map(|c| (b, c)))
-            .collect();
-        if l.is_empty() {
-            continue;
-        }
-        let q = l
-            .iter()
-            .map(|x| x.1 .0.width() as f32 / x.1 .1)
-            .fold(1f32, f32::max)
-            .min(4.);
-        let high = l.iter().map(|x| x.1 .2).fold(1f32, f32::max);
-        // osu! lets numbers overlap, Quaver doesn't, so what overlaps is cut off
-        let left = l
-            .iter()
-            .filter_map(|x| {
-                let im = &x.1 .0;
-                (0..im.width())
-                    .find(|&a| (0..im.height()).any(|b| im.get_pixel(a, b)[3] > 4))
-                    .map(|a| a as f32 / im.width() as f32 * x.1 .1)
-            })
-            .fold(f32::MAX, f32::min);
-        let left = if over > 0. && left < f32::MAX {
-            left.min(over)
-        } else {
-            0.
-        };
-        for (name, (im, w, h)) in &l {
-            let w2 = (w - over).max(1.);
-            if rows(im).is_none() {
-                o.push((
-                    format!("Numbers/{j}-{name}.png"),
-                    png(&RgbaImage::new(1, ((high * q).round() as u32).max(1)))?,
-                ));
-                continue;
-            }
-            o.push((
-                format!("Numbers/{j}-{name}.png"),
-                png(&Board::new(w2, high, q)
-                    .put(
-                        im,
-                        if over < 0. { -over / 2. } else { -left },
-                        (high - h) / 2.,
-                        *w,
-                        *h,
-                        false,
-                    )
-                    .picture)?,
-            ))
-        }
-        ini.push(format!(
-            "{key} = {}",
-            if on { (100. * 0.625 * px / q).round() } else { 0. }
-        ));
-    }
-    ini.push(format!("ComboPosY = {:.0}", (look.combo.y - 0.5) * 1080.));
-    for (j, name) in [("sndhit", "sound-hit"), ("sndbreak", "sound-combobreak")] {
-        if let Some(Slot::Has(v)) = f.slots.get(j) {
-            if let Some(b) = s.path(&v[0].file).and_then(|p| fs::read(p).ok()) {
-                o.push((
-                    format!("SFX/{name}.{}", v[0].file.rsplit('.').next().unwrap_or("wav")),
-                    b,
-                ))
-            }
-        }
-    }
-    o.insert(
-        0,
-        (
-            "skin.ini".into(),
-            format!(
-                "[General]\r\nName = {}\r\nAuthor = Made in Featherkey\r\nVersion = 1.0\r\n\r\n[4K]\r\n{}\r\n",
-                s.name.replace(['\r', '\n'], " "),
-                ini.join("\r\n")
-            )
-            .into_bytes(),
-        ),
-    );
-    write_zip(to, &o)
-}
-
-/// Etterna's lanes are 64 wide and everything sits on the middle of the receptor. Its skins are small programs; this
-/// one only says which picture goes where.
-fn for_etterna(s: &Skin, to: &Path) -> Result<(), String> {
-    let top = crate::export::file_safe(&s.name);
-    let mut o: Vec<(String, Vec<u8>)> = vec![];
-    let q = 4.;
-    let (four, six) = (Flat::new(s, 4), Flat::new(s, 6));
-    let mut flash = false;
-    let mut hold = false;
-    for (f, c, dir) in [
-        (&four, 0, "Left"),
-        (&four, 1, "Down"),
-        (&four, 2, "Up"),
-        (&four, 3, "Right"),
-        (&six, 1, "UpLeft"),
-        (&six, 4, "UpRight"),
-    ] {
-        let e = 64. / f.whole;
-        let (w, x) = (f.column * e, (64. - f.column * e) / 2.);
-        let mut put = |n: String, h: f32, b: &RgbaImage| -> Result<(), String> {
-            o.push((format!("{top}/{n} 1x1 (res 64x{h:.0}).png"), png(b)?));
-            Ok(())
-        };
-        for (j, name) in [("note", "Tap Note"), ("head", "Hold Head")] {
-            let c = f.first(&format!("{j}{c}"));
-            let t = c.as_ref().map_or(1., |(_, w, h)| h * f.set.note_scale_width / w * e);
-            let high = (t.max(64.) / 2.).ceil() * 2.;
-            let b = Board::new(64., high, q);
-            put(
-                format!("{dir} {name}"),
-                high,
-                &match &c {
-                    Some((im, _, _)) => b.put(im, x, (high - t) / 2., w, t, false),
-                    None => b,
-                }
-                .picture,
-            )?
-        }
-        // a hold runs down: the body, then an end that reaches from half a lane before its middle to half a lane
-        // past it
-        let body = f.body(c);
-        let b = Board::new(64., 64., q);
-        put(
-            format!("{dir} Hold Body Active"),
-            64.,
-            &match &body {
-                Some(im) => b.put(im, x, 0., w, 64., false),
-                None => b,
-            }
-            .picture,
-        )?;
-        let mut b = Board::new(64., 64., q);
-        let half = f.note_height * e / 2.;
-        if let Some((im, t)) = f.end(c) {
-            let t = t * e;
-            if let Some(im) = &body {
-                let cut = imageops::crop_imm(im, 0, 0, im.width(), (im.height() / 2).max(1)).to_image();
-                b = b.put(&cut, x, 0., w, 32., false)
-            }
-            b = b.put(&im, x, 32. - half, w, t, true)
-        } else if let Some(im) = &body {
-            b = b.put(
-                &imageops::crop_imm(im, 0, 0, im.width(), (im.height() / 2).max(1)).to_image(),
-                x,
-                0.,
-                w,
-                32.,
-                false,
-            )
-        }
-        put(format!("{dir} Hold BottomCap Active"), 64., &b.picture)?;
-        let mid = f.hit_line - f.note_height / 2.;
-        let reach = f
-            .keys(if f.whole == four.whole && std::ptr::eq(f, &four) {
-                4
-            } else {
-                6
-            })
-            .map_or(32., |(a, b)| (mid - a).max(b - mid))
-            * e;
-        let high = (reach.clamp(32., 256.)).ceil() * 2.;
-        for (j, name) in [("key", "Go Receptor"), ("keyd", "Press Receptor")] {
-            let b = Board::new(64., high, q);
-            put(
-                format!("_{} {name}", dir),
-                high,
-                &match f.key(&format!("{j}{c}")) {
-                    Some((im, top, full)) => b.put(&im, x, high / 2. + (top - mid) * e, w, full * e, false),
-                    None => b,
-                }
-                .picture,
-            )?
-        }
-        o.push((
-            format!("{top}/{dir} Receptor.lua"),
-            format!("return Def.ActorFrame {{\r\n\tDef.Sprite {{\r\n\t\tTexture = NOTESKIN:GetPath(\"_{dir}\", \"Go Receptor\"),\r\n\t\tInitCommand = function(self) self:visible(true) end,\r\n\t\tPressCommand = function(self) self:visible(false) end,\r\n\t\tLiftCommand = function(self) self:visible(true) end\r\n\t}},\r\n\tDef.Sprite {{\r\n\t\tTexture = NOTESKIN:GetPath(\"_{dir}\", \"Press Receptor\"),\r\n\t\tInitCommand = function(self) self:visible(false) end,\r\n\t\tPressCommand = function(self) self:visible(true) end,\r\n\t\tLiftCommand = function(self) self:visible(false) end\r\n\t}}\r\n}}\r\n").into_bytes(),
-        ));
-    }
-    for (j, name) in [("flashn", "Tap Explosion Bright"), ("flashl", "Hold Explosion")] {
-        let l = four.all(j);
-        let bright = |c: &Cut| {
-            c.0.pixels()
-                .map(|p| p[3] as u64 * (p[0] as u64 + p[1] as u64 + p[2] as u64))
-                .sum::<u64>()
-        };
-        let Some((im, w, h)) = l.iter().filter(|c| rows(&c.0).is_some()).max_by_key(|c| bright(c)) else {
-            continue;
-        };
-        let v = if four.set.flash_width > 0. {
-            four.set.flash_width
-        } else {
-            four.set.column
-        } / 30.
-            * 0.625
-            * 64.
-            / four.whole;
-        let (w, h) = ((w * v).ceil().clamp(2., 512.), (h * v).ceil().clamp(2., 512.));
-        let low = (four.note_height * 64. / four.whole).round(); /* osu! has its middle on the hit line, half a note further down */
-        if j == "flashn" {
-            flash = true
-        } else {
-            hold = true
-        }
-        o.push((
-            format!("{top}/Down {name} 1x1 (res {w:.0}x{:.0}).png", h + low),
-            png(&Board::new(w, h + low, 2.).put(im, 0., low, w, h, false).picture)?,
-        ))
-    }
-    o.push((
-        format!("{top}/NoteSkin.lua"),
-        ETTERNA_LUA
-            .replace("FLASH", if flash { "false" } else { "true" })
-            .replace("HOLDING", if hold { "false" } else { "true" })
-            .replace('\n', "\r\n")
-            .into_bytes(),
-    ));
-    o.push((format!("{top}/metrics.ini"), etterna_metrics().into_bytes()));
-    write_zip(to, &o)
-}
-
-const ETTERNA_LUA: &str = r#"-- Made in Featherkey. Every lane has its own pictures, so nothing is turned or shared.
-local skin = {}
-
-skin.ButtonRedir = {
-	Center = "Down"
-}
-
-skin.ElementRedir = {
-	["Tap Fake"] = "Tap Note",
-	["Tap Explosion Dim"] = "Tap Explosion Bright",
-	["Roll Explosion"] = "Hold Explosion",
-	["Hold Body Inactive"] = "Hold Body Active",
-	["Hold BottomCap Inactive"] = "Hold BottomCap Active",
-	["Roll Body Active"] = "Hold Body Active",
-	["Roll Body Inactive"] = "Hold Body Active",
-	["Roll BottomCap Active"] = "Hold BottomCap Active",
-	["Roll BottomCap Inactive"] = "Hold BottomCap Active"
-}
-
-skin.Blank = {
-	["Tap Explosion Bright"] = FLASH,
-	["Tap Explosion Dim"] = FLASH,
-	["Hold Explosion"] = HOLDING,
-	["Roll Explosion"] = HOLDING,
-	["Hold TopCap Active"] = true,
-	["Hold TopCap Inactive"] = true,
-	["Roll TopCap Active"] = true,
-	["Roll TopCap Inactive"] = true,
-	["Hold Tail Active"] = true,
-	["Hold Tail Inactive"] = true,
-	["Roll Tail Active"] = true,
-	["Roll Tail Inactive"] = true
-}
-
-function skin.Load()
-	local sButton = Var "Button"
-	local sElement = Var "Element"
-
-	if skin.Blank[sElement] then
-		if Var "SpriteOnly" then
-			return LoadActor(NOTESKIN:GetPath("", "_blank"))
-		end
-		return Def.Actor {}
-	end
-
-	local Button = skin.ButtonRedir[sButton] or sButton
-	local Element = skin.ElementRedir[sElement] or sElement
-	if string.find(sElement, "Head") then
-		Element = "Hold Head"
-	end
-	if string.find(sElement, "Explosion") and sElement ~= "Explosion" then
-		Button = "Down"
-	end
-
-	return LoadActor(NOTESKIN:GetPath(Button, Element))
-end
-
-return skin
-"#;
-/// Nothing here colors notes by beat or animates them, and a hold's body stops half a lane before its end, where the
-/// end picture starts.
-fn etterna_metrics() -> String {
-    let mut l: Vec<String> = [
-        "[Global]",
-        "FallbackNoteSkin=common",
-        "",
-        "[NoteDisplay]",
-        "AnimationIsBeatBased=1",
-    ]
-    .map(String::from)
-    .to_vec();
-    for t in [
-        "TapNote",
-        "HoldHead",
-        "HoldTopCap",
-        "HoldBody",
-        "HoldBottomCap",
-        "HoldTail",
-        "RollHead",
-        "RollTopCap",
-        "RollBody",
-        "RollBottomCap",
-        "RollTail",
-        "TapFake",
-    ] {
-        l.push(format!("{t}AnimationLength=1"));
-        l.push(format!("{t}AnimationIsVivid=0"));
-        for x in ["AdditionTextureCoordOffset", "NoteColorTextureCoordSpacing"] {
-            for a in ["X", "Y"] {
-                l.push(format!("{t}{x}{a}=0"))
-            }
-        }
-    }
-    l.extend(
-        [
-            "DrawHoldHeadForTapsOnSameRow=1",
-            "DrawRollHeadForTapsOnSameRow=1",
-            "TapHoldRollOnRowMeansHold=1",
-            "StartDrawingHoldBodyOffsetFromHead=0",
-            "StopDrawingHoldBodyOffsetFromTail=-32",
-            "HoldLetGoGrayPercent=0.25",
-            "UseLighting=0",
-            "HoldHeadIsAboveWavyParts=1",
-            "HoldTailIsAboveWavyParts=1",
-            "HoldActiveIsAddLayer=0",
-            "FlipHoldBodyWhenReverse=1",
-            "FlipHeadAndTailWhenReverse=0",
-            "TopHoldAnchorWhenReverse=1",
-            "",
-        ]
-        .map(String::from),
-    );
-    for g in ["GhostArrowDim", "GhostArrowBright"] {
-        l.push(format!("[{g}]"));
-        for (n, v) in [
-            ("None", ""),
-            ("HitMine", ""),
-            ("AvoidMine", ""),
-            ("Miss", ""),
-            ("LetGo", ""),
-        ] {
-            l.push(format!("{n}Command={v}"))
-        }
-        for n in ["W5", "W4", "W3", "W2", "W1", "Held"] {
-            l.push(format!(
-                "{n}Command=stoptweening;blend,'BlendMode_Add';diffuse,1,1,1,1;zoom,1;linear,0.2;diffusealpha,0"
-            ))
-        }
-        l.push(String::new())
-    }
-    l.push("[ReceptorArrow]".into());
-    for n in ["None", "Press", "Lift", "W5", "W4", "W3", "W2", "W1"] {
-        l.push(format!("{n}Command="))
-    }
-    l.extend(
-        [
-            "",
-            "[HoldGhostArrow]",
-            "HoldingOnCommand=visible,true",
-            "HoldingOffCommand=visible,false",
-            "RollOnCommand=visible,true",
-            "RollOffCommand=visible,false",
-            "",
-        ]
-        .map(String::from),
-    );
-    l.join("\r\n")
 }

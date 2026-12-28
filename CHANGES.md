@@ -1,3 +1,12 @@
+## 1.0.8
+The skin list is in Customize too.
+Skins exported for Quaver have 4, 5, 6 and 7 keys.
+Skins exported for Quaver and Etterna keep their beat colors and animations. Etterna gets the hit names too.
+Skins exported for Quaver were 1.4 times too big, and long notes had a line where their end starts. Fixed.
+Etterna skins with a space in their name did not work. Fixed. Export yours again to get them right.
+Quaver skins look the way they do in Quaver.
+Starts faster with lots of skins.
+
 ## 1.0.7
 Export any skin for osu!, Quaver or Etterna, whatever game it came from.
 Skins exported for osu! had osu!'s own receptors and an error while loading. Fixed. Export yours again to get them right.

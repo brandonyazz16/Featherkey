@@ -1039,9 +1039,26 @@ impl Store {
     }
 
     pub fn load_skins(&mut self) {
-        self.skins = fs::read_dir(self.dir.join("skins"))
-            .map(|d| d.flatten().filter_map(|e| Skin::open(e.path())).map(Arc::new).collect())
+        let dirs: Vec<PathBuf> = fs::read_dir(self.dir.join("skins"))
+            .map(|d| d.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
+        // several at once, for people with hundreds of them
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8);
+        self.skins = std::thread::scope(|scope| {
+            let parts: Vec<_> = dirs
+                .chunks(dirs.len().div_ceil(threads).max(1))
+                .map(|part| {
+                    scope.spawn(|| {
+                        part.iter()
+                            .cloned()
+                            .filter_map(Skin::open)
+                            .map(Arc::new)
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            parts.into_iter().flat_map(|x| x.join().unwrap_or_default()).collect()
+        });
         self.skins.sort_by_key(|s| s.name.to_lowercase())
     }
 

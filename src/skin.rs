@@ -292,6 +292,10 @@ fn borrow(k: usize, n: usize, c: usize) -> usize {
     }
 }
 
+/// The screen Quaver's skins are measured on. It is drawn bigger, but only the pictures of flashes are in real pixels.
+const QUAVER_WIDE: f64 = 1366.;
+const QUAVER_LINES: f64 = 1080. * QUAVER_WIDE / 1920.;
+
 const SNAPS: [&str; 8] = ["2nd", "3rd", "4th", "6th", "8th", "12th", "16th", "48th"];
 /// Which part of the beat a note sits on, for skins that color notes by it.
 pub fn snap_row(b: f64) -> u8 {
@@ -488,19 +492,23 @@ impl Skin {
     }
 
     // ---- Quaver
-    fn q_mode(&self, k: usize) -> &'static str {
-        let (a, b) = (self.quaver_ini.contains_key("4k"), self.quaver_ini.contains_key("7k"));
-        if a && (k <= 6 || !b) {
-            "4k"
-        } else if b {
-            "7k"
+    /// The part of a Quaver skin that is for this many keys, or the one that comes closest, and how many it has.
+    fn q_mode(&self, k: usize) -> (&'static str, usize) {
+        let own = [("4k", 4), ("5k", 5), ("6k", 6), ("7k", 7)][k.clamp(4, 7) - 4];
+        let notes = format!("{}/hitobjects/note-hitobject-", own.0);
+        if self.quaver_ini.contains_key(own.0) && self.have.iter().any(|f| f.starts_with(&notes)) {
+            return own;
+        }
+        let (four, seven) = (self.quaver_ini.contains_key("4k"), self.quaver_ini.contains_key("7k"));
+        if seven && (k > 6 || !four) {
+            ("7k", 7)
         } else {
-            "4k"
+            ("4k", 4)
         }
     }
 
     fn q_get(&self, k: usize, key: &str) -> Option<&String> {
-        self.quaver_ini.get(self.q_mode(k))?.get(&key.to_lowercase())
+        self.quaver_ini.get(self.q_mode(k).0)?.get(&key.to_lowercase())
     }
 
     fn q_num(&self, k: usize, key: &str, d: f64) -> f64 {
@@ -542,8 +550,7 @@ impl Skin {
     }
 
     fn q_slots(&self, k: usize) -> Slots {
-        let m = self.q_mode(k);
-        let n = if m == "4k" { 4 } else { 7 };
+        let (m, n) = self.q_mode(k);
         let mut o = Slots::new();
         let at = |d: &str, n: String| self.q_sheet(format!("{m}/{d}/{n}"));
         let (snaps, sheet) = (
@@ -1324,11 +1331,11 @@ impl Skin {
             }
             Kind::Quaver => {
                 let q = |x: &str, d: f64| self.q_num(k, x, d);
-                let (c, v) = (q("ColumnSize", 95.), 1080.);
+                let (c, v) = (q("ColumnSize", 95.), QUAVER_LINES);
                 let (rw, rh) = self.slots(k)["key0"].has().map_or((1., 1.), |l| self.dim(&l[0].file));
                 let hit = v - q("ReceptorPosOffsetY", 0.) - c * rh / rw + q("HitPosOffsetY", 0.);
                 u.lane = ((c + q("NotePadding", 0.)) * 480. / v) as f32;
-                u.x = (0.5 + q("ColumnAlignment", 0.) / 1920.) as f32;
+                u.x = (0.5 + q("ColumnAlignment", 0.) / QUAVER_WIDE) as f32;
                 u.line = ((1. - hit / v) * 100.).clamp(0., 60.) as f32;
                 let y = |a: f64| a.clamp(0.04, 0.95) as f32;
                 u.judge.y = y(0.5 + q("JudgementBurstPosY", 105.) / v);
@@ -1337,13 +1344,15 @@ impl Skin {
                 u.combo.on = cs > 0.;
                 let cd = self.dim("numbers/combo-0.png").1;
                 if cs != 0. {
-                    u.combo.size = (cd * cs / 100. * 0.65).round().max(16.) as f32
+                    u.combo.size = (cd * cs / 100. * 1080. / v * 0.65).round().max(16.) as f32
                 }
                 let a = q("AccuracyDisplayScale", 45.);
                 u.score.on = a > 0.;
-                u.score.x = (1. + q("AccuracyDisplayPosX", -10.) / 1920. - 0.03).clamp(0.05, 0.95) as f32;
+                u.score.x = (1. + q("AccuracyDisplayPosX", -10.) / QUAVER_WIDE - 0.03).clamp(0.05, 0.95) as f32;
                 u.score.y = y((q("AccuracyDisplayPosY", 5.) + 15.) / v);
-                u.score.size = (self.dim("numbers/score-0.png").1 * a / 100. * 0.65).round().max(14.) as f32;
+                u.score.size = (self.dim("numbers/score-0.png").1 * a / 100. * 1080. / v * 0.65)
+                    .round()
+                    .max(14.) as f32;
                 u.error.y = (u.judge.y + 0.07).min(0.9);
             }
         }
@@ -1397,10 +1406,10 @@ impl Skin {
             }
             Kind::Quaver => {
                 let q = |x: &str, d: f64| self.q_num(k, x, d) as f32;
-                let f = 480. / 1080.;
+                let f = 480. / QUAVER_LINES as f32;
                 let (c, wn) = (q("ColumnSize", 95.), q("WidthForNoteHeightScale", 0.));
-                let m = self.quaver_ini.get(self.q_mode(k));
-                let n = if self.q_mode(k) == "4k" { 4 } else { 7 };
+                let m = self.quaver_ini.get(self.q_mode(k).0);
+                let n = self.q_mode(k).1;
                 Setup {
                     column: c * f,
                     spacing: q("NotePadding", 0.) * f,
@@ -1411,7 +1420,7 @@ impl Skin {
                     light_offset: q("ColumnLightingOffsetY", 0.) * f,
                     light_scale: q("ColumnLightingScale", 1.),
                     flash_scale: [q("HitLightingScale", 0.) / 100., q("HoldLightingScale", 0.) / 100.],
-                    judge_height: q("JudgementHitBurstScale", 150.) / 1080.,
+                    judge_height: q("JudgementHitBurstScale", 150.) / QUAVER_LINES as f32,
                     tint: (0..k)
                         .map(|i| tint(m.and_then(|m| m.get(&format!("columncolor{}", borrow(k, n, i) + 1)))))
                         .collect(),

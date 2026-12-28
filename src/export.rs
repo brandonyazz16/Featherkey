@@ -322,7 +322,8 @@ fn sound_ext(b: &[u8]) -> &'static str {
     }
 }
 
-fn wav(b: Vec<u8>) -> Result<Vec<u8>, String> {
+/// Any sound file as a .wav.
+pub fn wav(b: Vec<u8>) -> Result<Vec<u8>, String> {
     let p = crate::audio::decode(b)?;
     let n = p.data.len() * 4;
     let r = p.rate as u32;
