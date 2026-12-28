@@ -20,6 +20,8 @@ How to play:
 - You add songs and skins by dragging and dropping them into the app, or importing them.
 - The app is not signed so windows will get cranky, simply go to more info and press run anyway.
 
+This project is Vibe-coded, but is tested and played before release, and I of course use this for personal use as well. Of course I can't catch every single bug in this app, so still expect minor bugs to show up, I and the AI is not perfect and should not be expected to be.
+
 
 Built-in song: Hyper Ultra Racing by cynicmusic (CC0)
 
