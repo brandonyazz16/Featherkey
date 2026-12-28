@@ -1388,19 +1388,6 @@ impl Core {
                     "F3" => self.scroll_by(-1.),
                     "F4" => self.scroll_by(1.),
                     "Escape" => self.pause(),
-                    "Backquote" if !again => {
-                        if self.testing {
-                            self.test_end();
-                            return self.test_here();
-                        }
-                        let a = self.run.as_ref().map_or(false, |r| r.auto);
-                        self.begin(a)
-                    }
-                    "ArrowUp" | "ArrowDown" => {
-                        let s = self.set();
-                        s.speed = (s.speed + if name == "ArrowUp" { 1. } else { -1. }).clamp(10., 45.);
-                        self.save()
-                    }
                     _ => {}
                 }
             }
@@ -1996,6 +1983,9 @@ impl Core {
     /// Draws everything and answers clicks.
     fn draw(&mut self, p: &mut Pen) {
         self.frame += 1;
+        input::block_win(
+            self.scene == Scene::Play && self.focused && self.store.as_ref().map_or(false, |s| s.set.no_win),
+        );
         self.news();
         self.audio.sync();
         let now = Instant::now();
@@ -4103,7 +4093,19 @@ impl Core {
                             }
                             yy += 52.
                         }
-                        yy += 12.
+                        if self.ui.toggle(
+                            p,
+                            ix,
+                            yy + 6.,
+                            iw,
+                            "Block the Windows key",
+                            "Only while you play a song. Off: it opens Start and pauses",
+                            s.no_win,
+                        ) {
+                            self.set().no_win = !s.no_win;
+                            self.save()
+                        }
+                        yy += 74.
                     }
                     6 => {
                         p.text_in(
@@ -4916,7 +4918,7 @@ impl ApplicationHandler for App {
                 if !down {
                     return;
                 }
-                if name == "F11" && !k.repeat && c.store.is_some() {
+                if name == "F11" && !k.repeat && c.store.is_some() && c.scene != Scene::Play {
                     let v = &mut c.set().video;
                     v.screen = if v.screen == Screen::Windowed {
                         Screen::Borderless

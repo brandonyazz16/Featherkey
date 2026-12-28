@@ -1,3 +1,7 @@
+## 1.0.5
+While you play, only your play keys, Esc, F3 and F4 do anything. The restart key, the arrows and F11 are off until you pause or finish.
+New in Settings, Keys: block the Windows key while you play. It is off unless you turn it on.
+
 ## 1.0.4
 Best run always shows details now. Before, an old best that was saved without them kept every lower score from showing up.
 A Details button next to your score opens the whole score screen again, when the window is too small to show everything.

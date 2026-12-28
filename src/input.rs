@@ -161,6 +161,18 @@ impl Input {
     }
 }
 
+/// Keeps the Windows key from doing anything, for as long as it is on. Nothing is installed until it is used.
+pub fn block_win(_on: bool) {
+    #[cfg(windows)]
+    win::block(_on)
+}
+
+/// How many presses of the Windows key were kept back.
+#[cfg(windows)]
+pub fn blocked() -> u32 {
+    win::KEPT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(windows)]
 mod win {
     use super::*;
@@ -200,6 +212,62 @@ mod win {
             }
         }
         DefWindowProcW(w, m, a, b)
+    }
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+    static BLOCK: AtomicBool = AtomicBool::new(false);
+    static BORN: AtomicBool = AtomicBool::new(false);
+    static DOWN: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+    pub static KEPT: AtomicU32 = AtomicU32::new(0);
+
+    pub fn block(on: bool) {
+        if BLOCK.swap(on, Relaxed) != on && on && !BORN.swap(true, Relaxed) {
+            std::thread::Builder::new()
+                .name("windows key".into())
+                .spawn(|| unsafe { guard() })
+                .ok();
+        }
+    }
+
+    unsafe extern "system" fn gate(n: i32, a: WPARAM, b: LPARAM) -> LRESULT {
+        if n == HC_ACTION as i32 {
+            let k = (*(b as *const KBDLLHOOKSTRUCT)).vkCode;
+            if k == 0x5B || k == 0x5C {
+                // left and right Windows key
+                let i = (k - 0x5B) as usize;
+                if a as u32 == WM_KEYUP || a as u32 == WM_SYSKEYUP {
+                    if DOWN[i].swap(false, Relaxed) {
+                        return 1;
+                    }
+                } else if BLOCK.load(Relaxed) {
+                    if !DOWN[i].swap(true, Relaxed) {
+                        KEPT.fetch_add(1, Relaxed);
+                    }
+                    return 1;
+                }
+            }
+        }
+        CallNextHookEx(std::ptr::null_mut(), n, a, b)
+    }
+
+    /// Listens in only while blocking is on, and lets go of the keyboard after that.
+    unsafe fn guard() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        let mut hook: HHOOK = std::ptr::null_mut();
+        let mut m: MSG = std::mem::zeroed();
+        SetTimer(std::ptr::null_mut(), 0, 30, None);
+        loop {
+            let on = BLOCK.load(Relaxed);
+            if on && hook.is_null() {
+                hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(gate), GetModuleHandleW(std::ptr::null()), 0)
+            } else if !on && !hook.is_null() && !DOWN[0].load(Relaxed) && !DOWN[1].load(Relaxed) {
+                UnhookWindowsHookEx(hook);
+                hook = std::ptr::null_mut()
+            }
+            if GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) <= 0 {
+                return;
+            }
+            DispatchMessageW(&m);
+        }
     }
 
     pub unsafe fn listen(s: Sender<Key>) {

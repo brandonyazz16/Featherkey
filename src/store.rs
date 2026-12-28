@@ -302,6 +302,7 @@ pub struct Settings {
     pub mine: usize,
     pub boxes: bool,
     pub keep_pitch: bool,
+    pub no_win: bool,
     pub etterna: bool,
     pub video: Video,
     pub star: Vec<String>,
@@ -346,6 +347,7 @@ impl Default for Settings {
             boxes: false,
             etterna: false,
             keep_pitch: false,
+            no_win: false,
             video: Video {
                 screen: Screen::Windowed,
                 monitor: 0,
@@ -420,6 +422,7 @@ impl Settings {
         s.fit = v["fit"].as_bool().unwrap_or(s.fit);
         s.boxes = v["boxes"].as_bool().unwrap_or(s.boxes);
         s.keep_pitch = v["keepPitch"].as_bool().unwrap_or(s.keep_pitch);
+        s.no_win = v["blockWindowsKey"].as_bool().unwrap_or(s.no_win);
         s.etterna = v["difficulty"].as_str().map_or(s.etterna, |x| x == "etterna");
         if let Some(i) = v["mine"].as_str().and_then(|x| MINES.iter().position(|m| m.0 == x)) {
             s.mine = i
@@ -553,7 +556,7 @@ impl Settings {
         looks[&self.look_key] = self.look.write();
         o.remove("ui");
         let d = &self.video;
-        let add = json!({ "speed": self.speed, "rate": self.rate, "judge": self.judge, "rel": self.rel, "offset": self.offset, "vol": self.vol, "menuSong": self.menu_song, "backTitle": self.back_menu, "backWide": self.back_wide, "backPlay": self.back_play, "runTab": if self.best_tab { "best" } else { "last" }, "keys": self.keys.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(), "mods": m, "looks": looks, "skin": self.skin, "even": self.even, "fit": self.fit, "boxes": self.boxes, "keepPitch": self.keep_pitch, "difficulty": if self.etterna { "etterna" } else { "osu" }, "mine": MINES[self.mine].0, "star": self.star, "pin": self.pin, "folders": self.folders, "where": self.home, "open": self.open, "song": self.song, "pick": self.pick, "best": self.best,
+        let add = json!({ "speed": self.speed, "rate": self.rate, "judge": self.judge, "rel": self.rel, "offset": self.offset, "vol": self.vol, "menuSong": self.menu_song, "backTitle": self.back_menu, "backWide": self.back_wide, "backPlay": self.back_play, "runTab": if self.best_tab { "best" } else { "last" }, "keys": self.keys.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(), "mods": m, "looks": looks, "skin": self.skin, "even": self.even, "fit": self.fit, "boxes": self.boxes, "keepPitch": self.keep_pitch, "blockWindowsKey": self.no_win, "difficulty": if self.etterna { "etterna" } else { "osu" }, "mine": MINES[self.mine].0, "star": self.star, "pin": self.pin, "folders": self.folders, "where": self.home, "open": self.open, "song": self.song, "pick": self.pick, "best": self.best,
             "video": { "screen": match d.screen { Screen::Windowed => "windowed", Screen::Borderless => "borderless", Screen::Fullscreen => "fullscreen" }, "monitor": d.monitor, "mode": d.mode, "vsync": d.sync == Sync::VSync, "cap": d.cap, "menuCap": d.menu_cap, "zoom": d.zoom, "fps": d.fps, "vulkan": d.vulkan } });
         for (k, v) in add.as_object().unwrap() {
             o.insert(k.clone(), v.clone());
