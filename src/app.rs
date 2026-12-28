@@ -1,0 +1,4941 @@
+//! The app itself: the window, the loop and every screen.
+use crate::{
+    art::Shown,
+    audio::{self, Audio, Pcm},
+    chart::Song,
+    export, field,
+    game::*,
+    gfx::*,
+    input::{self, Input},
+    msd, rating,
+    skin::{self, Kind, Ready},
+    store::*,
+    ui::*,
+};
+use crossbeam_channel::{unbounded, Receiver, Sender};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+#[path = "edit.rs"]
+mod edit;
+#[path = "make.rs"]
+mod make;
+#[path = "peek.rs"]
+mod peek;
+#[path = "song.rs"]
+mod song;
+pub use song::find_beat;
+use winit::{
+    application::ApplicationHandler,
+    dpi::LogicalSize,
+    event::*,
+    event_loop::*,
+    keyboard::{Key as WKey, KeyCode, PhysicalKey},
+    window::{Fullscreen, Icon as Icon_, Window, WindowId},
+};
+
+/// Which songs the list shows. `games` and `keys` hold a bit for each one that is on, none means all.
+#[derive(Clone, Copy, PartialEq, Default)]
+struct Filter {
+    played: u8,
+    games: u8,
+    keys: u16,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Scene {
+    Menu,
+    Play,
+    Pause,
+    Done,
+    Edit,
+    Compose,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Popup {
+    None,
+    Filter,
+    Settings,
+    Mods,
+    Folder,
+    Move,
+    Export,
+    More,
+    Skins,
+    Forge,
+}
+
+enum News {
+    Audio(u64, Result<Pcm, String>),
+    Backup(Box<Store>, Result<String, String>),
+    Say(String),
+    Picked(Vec<PathBuf>),
+    Skin(u64, Box<Ready>),
+    Thumb(u64, String, Option<(skin::Image, [f32; 6])>),
+    Mine(PathBuf),
+    Toast(String),
+    Fast(u64, f64, Pcm),
+    Peek(String, Look, Box<skin::Ready>),
+    Art(String, [Option<skin::Image>; 2]),
+    Made(u64, Result<(Box<skin::Ready>, Look), String>),
+    Forged(Result<(String, String), String>),
+}
+
+#[derive(Clone)]
+enum What {
+    Pack(String, usize, bool),
+    Song(usize),
+    Chart(usize, usize),
+}
+
+#[derive(Clone)]
+struct Row {
+    id: String,
+    what: What,
+    y: f32,
+    h: f32,
+    deep: usize,
+    from: Option<f32>,
+}
+
+#[derive(Default)]
+struct Meter {
+    from: Option<Instant>,
+    last: Option<Instant>,
+    n: u32,
+    worst: f64,
+    fps: f64,
+    slow: f64,
+    key_sum: f64,
+    key_n: u32,
+    key_worst: f64,
+    key: f64,
+    key_top: f64,
+}
+
+impl Meter {
+    fn tick(&mut self, now: Instant) {
+        if let Some(l) = self.last {
+            let d = now.duration_since(l).as_secs_f64();
+            if d < 1. {
+                self.n += 1;
+                self.worst = self.worst.max(d)
+            }
+        }
+        self.last = Some(now);
+        let f = *self.from.get_or_insert(now);
+        let d = now.duration_since(f).as_secs_f64();
+        if d >= 0.5 {
+            self.fps = self.n as f64 / d;
+            self.slow = self.worst * 1000.;
+            self.n = 0;
+            self.worst = 0.;
+            self.from = Some(now);
+            if self.key_n > 0 {
+                self.key = self.key_sum / self.key_n as f64 * 1000.;
+                self.key_top = self.key_worst * 1000.;
+                self.key_sum = 0.;
+                self.key_n = 0;
+                self.key_worst = 0.
+            }
+        }
+    }
+}
+
+struct Core {
+    win: Arc<Window>,
+    info: [String; 3],
+    resync: bool,
+    screen: bool,
+    modes: Vec<String>,
+    monitors: Vec<String>,
+    audio: Audio,
+    input: Input,
+    store: Option<Store>,
+    news: (Sender<News>, Receiver<News>),
+    ui: Ui,
+    scene: Scene,
+    popup: Popup,
+    focused: bool,
+    minimized: bool,
+    next: Instant,
+    meter: Meter,
+    codes: Vec<u16>,
+    pcm: Option<Arc<Pcm>>,
+    load: u64,
+    load_at: Option<Instant>,
+    loading: String,
+    say: String,
+    busy: String,
+    song: usize,
+    rows: Vec<Row>,
+    shown: Vec<usize>,
+    pos: f32,
+    goal: f32,
+    at: HashMap<String, f32>,
+    dirty: bool,
+    query: String,
+    typing: bool,
+    star_only: bool,
+    shut: HashSet<String>,
+    grab: Option<(f32, f32, bool, f32, Instant)>,
+    fling: f32,
+    last: Instant,
+    preview: bool,
+    mini: Option<(Run, usize, usize, f64, Mods)>,
+    run: Option<Run>,
+    seed: u64,
+    paused: f64,
+    result: Option<(Record, bool, bool)>,
+    started: bool,
+    section: usize,
+    scroll: f32,
+    scroll_to: f32,
+    scroll_end: f32,
+    wait_key: Option<(usize, usize)>,
+    skin_for: Option<(String, usize)>,
+    skin_job: u64,
+    skin_wait: bool,
+    fresh: Option<Box<Ready>>,
+    ready: Option<(Box<Ready>, u32)>,
+    play_next: Option<bool>,
+    freeze: Option<f64>,
+    edit: Option<Box<edit::Edit>>,
+    thumbs: Vec<(u64, String, Option<(skin::Image, [f32; 6])>)>,
+    old_thumbs: Vec<u32>,
+    mods_down: (bool, bool),
+    dropped: Vec<PathBuf>,
+    toast: Option<(String, Instant)>,
+    one: bool,
+    art: u32,
+    compose: Option<Box<song::Compose>>,
+    testing: bool,
+    cursor: bool,
+    make: make::Make,
+    made: Option<(u64, Result<(Box<skin::Ready>, Look), String>)>,
+    gone: Vec<make::Gone>,
+    ctx: Option<(make::Ctx, f32, f32)>,
+    ctx_new: bool,
+    ticked: HashSet<String>,
+    skin_query: String,
+    skin_typing: bool,
+    skin_scroll: f32,
+    skin_to: f32,
+    list_over: bool,
+    start_next: Option<bool>,
+    speed_at: Option<Instant>,
+    glass: f32,
+    scrub: Option<(f64, Instant)>,
+    filter: Filter,
+    games: HashMap<String, u8>,
+    hard: HashMap<String, f64>,
+    left_at: Option<f64>,
+    hushed: Option<f64>,
+    song_id: Option<String>,
+    back: Option<Shown>,
+    card: Option<Shown>,
+    art_of: String,
+    art_job: Option<(String, Instant)>,
+    new_art: Option<(String, [Option<skin::Image>; 2])>,
+    art_at: Instant,
+    peek: peek::Peek,
+    peeked: Vec<(String, Look, Box<skin::Ready>)>,
+    ed_zoom: f64,
+    ed_clip: Vec<crate::chart::Note>,
+    field: Option<(u8, String)>,
+    edit_next: bool,
+    fast: Option<(u64, f64, Arc<Pcm>)>,
+    fast_job: Option<(u64, f64)>,
+    fast_from: Option<f64>,
+    log: Option<(String, Vec<String>)>,
+    want: export::Want,
+    box_text: String,
+    box_of: Option<String>,
+    box_in: String,
+    sure: Option<Instant>,
+    sure_song: bool,
+    shot: Option<(u32, String)>,
+    script: Vec<String>,
+    frame: u64,
+}
+
+fn low(s: &str) -> String {
+    s.to_lowercase()
+}
+
+fn tail(p: &str) -> &str {
+    p.rsplit('/').next().unwrap_or(p)
+}
+
+fn up(p: &str) -> String {
+    p.rsplit_once('/').map_or(String::new(), |x| x.0.into())
+}
+
+fn inside(p: &str, q: &str) -> bool {
+    p == q || (p.starts_with(q) && p.as_bytes().get(q.len()) == Some(&b'/'))
+}
+
+fn join(a: &str, b: &str) -> String {
+    if a.is_empty() {
+        b.into()
+    } else if b.is_empty() {
+        a.into()
+    } else {
+        format!("{a}/{b}")
+    }
+}
+
+fn clock(t: f64) -> String {
+    let t = t.max(0.) as u64;
+    format!("{}:{:02}", t / 60, t % 60)
+}
+
+fn when(ms: f64) -> String {
+    let ago = (SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as f64
+        - ms)
+        / 60000.;
+    if ago < 1. {
+        "Just now".into()
+    } else if ago < 60. {
+        format!("{} min ago", ago as u64)
+    } else if ago < 1440. {
+        let h = (ago / 60.) as u64;
+        format!("{h} hour{} ago", if h == 1 { "" } else { "s" })
+    } else {
+        let d = (ago / 1440.) as u64;
+        format!("{d} day{} ago", if d == 1 { "" } else { "s" })
+    }
+}
+
+impl Core {
+    fn new(win: Arc<Window>, store: Store, info: [String; 3]) -> Core {
+        let audio = Audio::new(store.set.vol as f32 / 100.);
+        let now = Instant::now();
+        let song = store.songs.iter().position(|s| s.title == store.set.song).unwrap_or(0);
+        let script = std::env::var("FK_SCRIPT")
+            .map(|s| s.split(';').map(|x| x.trim().to_string()).collect())
+            .unwrap_or_default();
+        let _ = std::fs::remove_dir_all(store.dir.join("trash"));
+        let _ = std::fs::remove_dir_all(store.dir.join("making"));
+        let mut c = Core {
+            win,
+            info,
+            resync: false,
+            screen: true,
+            modes: vec![],
+            monitors: vec![],
+            audio,
+            input: Input::new(),
+            store: Some(store),
+            news: unbounded(),
+            ui: Ui::default(),
+            scene: Scene::Menu,
+            popup: Popup::None,
+            focused: true,
+            minimized: false,
+            next: now,
+            meter: Meter::default(),
+            codes: vec![],
+            pcm: None,
+            load: 0,
+            load_at: None,
+            loading: String::new(),
+            say: String::new(),
+            busy: String::new(),
+            song,
+            rows: vec![],
+            shown: vec![],
+            pos: 0.,
+            goal: 0.,
+            at: HashMap::new(),
+            dirty: true,
+            query: String::new(),
+            typing: false,
+            star_only: false,
+            shut: HashSet::new(),
+            grab: None,
+            fling: 0.,
+            last: now,
+            preview: false,
+            mini: None,
+            run: None,
+            seed: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(7, |d| d.as_nanos() as u64),
+            paused: 0.,
+            result: None,
+            started: false,
+            section: 0,
+            scroll: 0.,
+            scroll_to: 0.,
+            scroll_end: 0.,
+            wait_key: None,
+            skin_for: None,
+            skin_job: 0,
+            skin_wait: false,
+            fresh: None,
+            ready: None,
+            play_next: None,
+            freeze: None,
+            edit: None,
+            thumbs: vec![],
+            old_thumbs: vec![],
+            mods_down: (false, false),
+            dropped: vec![],
+            toast: None,
+            one: false,
+            art: 0,
+            compose: None,
+            testing: false,
+            cursor: true,
+            make: Default::default(),
+            made: None,
+            gone: vec![],
+            ctx: None,
+            ctx_new: false,
+            ticked: HashSet::new(),
+            skin_query: String::new(),
+            skin_typing: false,
+            skin_scroll: 0.,
+            skin_to: 0.,
+            list_over: false,
+            start_next: None,
+            speed_at: None,
+            glass: 1.,
+            scrub: None,
+            filter: Filter::default(),
+            games: HashMap::new(),
+            hard: HashMap::new(),
+            left_at: None,
+            hushed: None,
+            song_id: None,
+            back: None,
+            card: None,
+            art_of: String::new(),
+            art_job: None,
+            new_art: None,
+            art_at: now,
+            peek: Default::default(),
+            peeked: vec![],
+            ed_zoom: 1.,
+            ed_clip: vec![],
+            field: None,
+            edit_next: false,
+            fast: None,
+            fast_job: None,
+            fast_from: None,
+            log: None,
+            want: export::Want {
+                songs: true,
+                skins: true,
+                settings: true,
+                scores: true,
+            },
+            box_text: String::new(),
+            box_of: None,
+            box_in: String::new(),
+            sure: None,
+            sure_song: false,
+            shot: None,
+            script,
+            frame: 0,
+        };
+        let n = c.st().songs[song].charts.len();
+        let s = c.set();
+        s.pick = s.pick.min(n - 1);
+        c.open_to(song);
+        c.layout();
+        c.centre();
+        c.pos = c.goal;
+        c.fetch();
+        c
+    }
+
+    #[track_caller]
+    fn st(&self) -> &Store {
+        self.store.as_ref().unwrap()
+    }
+
+    #[track_caller]
+    fn set(&mut self) -> &mut Settings {
+        &mut self.store.as_mut().unwrap().set
+    }
+
+    #[track_caller]
+    fn cfg(&self) -> &Settings {
+        &self.st().set
+    }
+
+    fn save(&self) {
+        if let Some(s) = &self.store {
+            s.save()
+        }
+    }
+
+    fn pick(&self) -> usize {
+        self.cfg().pick
+    }
+
+    // ---- loading songs
+    fn fetch(&mut self) {
+        self.start_next = None;
+        self.audio.stop();
+        if self.hushed.is_some() {
+            self.hushed = Some(-1.)
+        }
+        self.pcm = None;
+        self.load += 1;
+        self.loading = "Loading".into();
+        self.load_at = Some(Instant::now() + Duration::from_millis(120))
+    } // waits a moment, so scrolling past songs loads nothing
+    fn fetch_now(&mut self) {
+        let s = self.st();
+        let song = s.songs[self.song].clone();
+        let path = song.audio.clone();
+        let own = if path.is_none() { s.audio(&song).ok() } else { None };
+        let (id, tx) = (self.load, self.news.0.clone());
+        std::thread::spawn(move || {
+            let r = match path {
+                Some(p) => std::fs::read(p).map_err(|e| e.to_string()),
+                None => own.ok_or("No audio".into()),
+            }
+            .and_then(audio::decode);
+            let _ = tx.send(News::Audio(id, r));
+        });
+    }
+
+    fn good_part(&self) -> f64 {
+        let len = self.pcm.as_ref().map_or(0., |p| p.seconds());
+        let p = self.st().songs[self.song].preview;
+        if p > 0. && p < len - 5. {
+            p
+        } else {
+            len * 0.4
+        }
+    }
+
+    /// Plays the song from a moment. Dragging never waits: the plain copy plays until the one at normal pitch is ready.
+    fn music(&mut self, at: Option<f64>) {
+        if self.store.is_none()
+            || !matches!(self.scene, Scene::Menu | Scene::Edit)
+            || (!self.cfg().menu_song && !self.preview && at.is_none())
+        {
+            return;
+        }
+        if self.pcm.is_none() {
+            return;
+        }
+        let (t, r) = (at.unwrap_or(self.good_part()), self.cfg().rate);
+        if self.hushed.is_some() {
+            self.hushed = Some(t);
+            self.mini = None;
+            return;
+        }
+        if !self.pitched() {
+            self.fast_from = Some(t);
+            if self.scrub.is_none() {
+                self.audio.stop();
+                return;
+            }
+            if let Some(p) = self.pcm.clone() {
+                self.audio.play(p, t, r, 0.02, 0.);
+                self.mini = None
+            }
+            return;
+        }
+        let Some((p, sp)) = self.sound_now() else { return };
+        self.audio
+            .play(p, t / (r / sp), sp, if self.scrub.is_some() { 0.02 } else { 0.25 }, 0.);
+        self.mini = None
+    }
+
+    /// The song to play and how fast: the plain copy sped up, or the stretched copy as it is.
+    fn sound_now(&self) -> Option<(Arc<Pcm>, f64)> {
+        let r = self.cfg().rate;
+        if self.cfg().keep_pitch && r != 1. {
+            if let Some((j, q, p)) = &self.fast {
+                if *j == self.load && *q == r {
+                    return Some((p.clone(), 1.));
+                }
+            }
+        }
+        self.pcm.clone().map(|p| (p, r))
+    }
+
+    /// Whether the copy at normal pitch is ready. If not, starts making it.
+    fn pitched(&mut self) -> bool {
+        let r = self.cfg().rate;
+        if !self.cfg().keep_pitch || r == 1. || self.fast.as_ref().map_or(false, |f| f.0 == self.load && f.1 == r) {
+            return true;
+        }
+        let Some(p) = self.pcm.clone() else { return true };
+        let job = (self.load, r);
+        if self.fast_job != Some(job) {
+            self.fast_job = Some(job);
+            let tx = self.news.0.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(News::Fast(job.0, job.1, audio::stretch(&p, job.1)));
+            });
+        }
+        false
+    }
+
+    /// Whether there is a song, playing or paused with K.
+    fn going(&self) -> bool {
+        self.hushed.is_some() || self.audio.playing()
+    }
+
+    /// K: stops the music everywhere outside of playing, until K again. It goes on from the same place, or from the one you dragged to.
+    fn hush(&mut self) {
+        let rate = self.cfg().rate;
+        if let Some(t) = self.hushed.take() {
+            self.toast = None;
+            let at = (t >= 0.).then_some(t);
+            if self.scene != Scene::Done {
+                let at = self
+                    .edit
+                    .as_ref()
+                    .filter(|_| self.scene == Scene::Edit)
+                    .map(|e| e.run.now + self.cfg().offset / 1000.)
+                    .or(at);
+                if self.scene == Scene::Menu || self.cfg().menu_song {
+                    self.music(at)
+                }
+            } else if let (Some(t), Some((p, sp))) = (at, self.sound_now()) {
+                self.audio.play(p, t / (rate / sp), sp, 0.25, 0.)
+            }
+            return;
+        }
+        let at = self
+            .audio
+            .at(Instant::now(), rate)
+            .filter(|_| self.audio.playing())
+            .or(self.fast_from.take());
+        self.audio.stop();
+        self.hushed = Some(at.unwrap_or(-1.));
+        if let Some(e) = &mut self.edit {
+            if let Some(c) = Instant::now().checked_sub(Duration::from_secs_f64(((e.run.now - e.from) / rate).max(0.)))
+            {
+                e.clock = c
+            }
+        }
+        self.toast = Some(("Music paused. Press K to play it again.".into(), Instant::now()))
+    }
+
+    fn music_at(&self) -> Option<f64> {
+        if self.hushed.is_some() {
+            return self.hushed.filter(|t| *t >= 0.);
+        }
+        if matches!(self.scene, Scene::Menu | Scene::Edit) {
+            self.audio.at(Instant::now(), self.cfg().rate)
+        } else {
+            None
+        }
+    }
+
+    // ---- the list
+    fn open_to(&mut self, s: usize) {
+        let id = self.st().songs[s].id.clone();
+        if !self.cfg().pin.contains(&id) {
+            let f = self.st().folder_of(&self.st().songs[s]);
+            self.set().open = f
+        }
+    }
+
+    fn searching(&self) -> bool {
+        self.star_only || self.filter != Filter::default() || !self.query.trim().is_empty()
+    }
+
+    fn is_open(&self, p: &str) -> bool {
+        if self.searching() {
+            !self.shut.contains(p)
+        } else {
+            inside(&self.cfg().open, p)
+        }
+    }
+
+    fn layout(&mut self) {
+        if self.filter.games != 0 {
+            let new: Vec<(String, u8)> = {
+                let st = self.st();
+                st.songs
+                    .iter()
+                    .filter(|s| !self.games.contains_key(&s.id))
+                    .map(|s| (s.id.clone(), st.from(s)))
+                    .collect()
+            };
+            self.games.extend(new)
+        }
+        let f = self.filter;
+        let st = self.st();
+        let q = low(&self.query);
+        let words: Vec<&str> = q.split_whitespace().collect();
+        let home: Vec<String> = st.songs.iter().map(|s| st.folder_of(s)).collect();
+        let found: Vec<usize> = (0..st.songs.len())
+            .filter(|&i| {
+                let s = &st.songs[i];
+                if self.star_only && !st.set.star.contains(&s.id) {
+                    return false;
+                }
+                if f.games != 0 && f.games >> self.games.get(&s.id).copied().unwrap_or(0) & 1 == 0 {
+                    return false;
+                }
+                if f.keys != 0 && !s.charts.iter().any(|c| f.keys >> c.keys & 1 == 1) {
+                    return false;
+                }
+                if f.played != 0 && st.played(s) != (f.played == 1) {
+                    return false;
+                }
+                if words.is_empty() {
+                    return true;
+                }
+                let t = low(&format!(
+                    "{} {} {} {}",
+                    s.title,
+                    s.artist,
+                    home[i],
+                    s.charts
+                        .iter()
+                        .map(|c| format!("{}k {}", c.keys, c.name))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ));
+                words.iter().all(|w| t.contains(w))
+            })
+            .collect();
+        let (pins, rest): (Vec<usize>, Vec<usize>) = found.iter().partition(|&&i| st.set.pin.contains(&st.songs[i].id));
+        let all = st.all_folders();
+        let (mut rows, mut shown, mut y) = (vec![], vec![], 0f32);
+        struct Walk<'a> {
+            st: &'a Store,
+            home: &'a [String],
+            rest: &'a [usize],
+            all: &'a [String],
+            core: &'a Core,
+            busy: bool,
+        }
+
+        fn add(
+            w: &Walk,
+            i: usize,
+            deep: usize,
+            seen: bool,
+            from: Option<f32>,
+            rows: &mut Vec<Row>,
+            shown: &mut Vec<usize>,
+            y: &mut f32,
+        ) {
+            shown.push(i);
+            if !seen {
+                return;
+            }
+            let s = &w.st.songs[i];
+            let top = *y;
+            rows.push(Row {
+                id: format!("s{}", s.id),
+                what: What::Song(i),
+                y: *y,
+                h: 68.,
+                deep,
+                from,
+            });
+            *y += 72.;
+            if i == w.core.song {
+                for j in 0..s.charts.len() {
+                    rows.push(Row {
+                        id: format!("c{}-{j}", s.id),
+                        what: What::Chart(i, j),
+                        y: *y,
+                        h: 48.,
+                        deep,
+                        from: Some(top + 10.),
+                    });
+                    *y += 51.
+                }
+                *y += 8.
+            }
+        }
+
+        fn walk(
+            w: &Walk,
+            p: &str,
+            deep: usize,
+            seen: bool,
+            from: Option<f32>,
+            rows: &mut Vec<Row>,
+            shown: &mut Vec<usize>,
+            y: &mut f32,
+        ) {
+            let pinned = |x: &str| w.st.set.pin.iter().any(|q| q.strip_prefix("pack:") == Some(x));
+            let mut kids: Vec<&String> = w.all.iter().filter(|x| up(x) == p).collect();
+            kids.sort_by_key(|x| !pinned(x));
+            for k in kids {
+                let n = w.rest.iter().filter(|&&i| inside(&w.home[i], k)).count();
+                if w.busy && n == 0 {
+                    continue;
+                }
+                let open = w.core.is_open(k);
+                let top = *y;
+                if seen {
+                    rows.push(Row {
+                        id: format!("p{k}"),
+                        what: What::Pack(k.clone(), n, open),
+                        y: *y,
+                        h: 56.,
+                        deep,
+                        from,
+                    });
+                    *y += 60.
+                }
+                walk(w, k, deep + 1, seen && open, Some(top + 10.), rows, shown, y);
+                if seen && open {
+                    *y += 6.
+                }
+            }
+            let mut l: Vec<usize> = w.rest.iter().copied().filter(|&i| w.home[i] == p).collect();
+            if !p.is_empty() {
+                l.sort_by_key(|&i| low(&w.st.songs[i].title))
+            }
+            for i in l {
+                add(w, i, deep, seen, from, rows, shown, y)
+            }
+        }
+        let w = Walk {
+            st,
+            home: &home,
+            rest: &rest,
+            all: &all,
+            core: self,
+            busy: self.searching(),
+        };
+        for i in pins {
+            add(&w, i, 0, true, None, &mut rows, &mut shown, &mut y)
+        }
+        walk(&w, "", 0, true, None, &mut rows, &mut shown, &mut y);
+        let old: HashSet<String> = self.rows.iter().map(|r| r.id.clone()).collect();
+        for r in &rows {
+            if !old.contains(&r.id) {
+                self.at.remove(&r.id);
+            }
+        }
+        self.rows = rows;
+        self.shown = shown;
+        self.dirty = false;
+    }
+
+    fn centre(&mut self) {
+        let pick = self.pick();
+        let home = self.st().folder_of(&self.st().songs[self.song]);
+        let r = self
+            .rows
+            .iter()
+            .find(|r| matches!(r.what, What::Chart(s, c) if s == self.song && c == pick))
+            .or(self
+                .rows
+                .iter()
+                .rev()
+                .find(|r| matches!(&r.what, What::Pack(p, ..) if inside(&home, p))))
+            .or(self.rows.first());
+        if let Some(r) = r {
+            self.goal = r.y + r.h / 2.
+        }
+        self.fling = 0.
+    }
+
+    fn select(&mut self, s: usize, c: usize) {
+        let other = s != self.song;
+        self.song = s;
+        let t = self.st().songs[s].title.clone();
+        let set = self.set();
+        set.song = t;
+        set.pick = c;
+        self.open_to(s);
+        self.layout();
+        self.centre();
+        self.mini = None;
+        self.say.clear();
+        if other {
+            self.fetch()
+        }
+        self.save()
+    }
+
+    fn alike(&self, s: usize) -> usize {
+        let st = self.st();
+        let now = &st.songs[self.song].charts[self.pick()];
+        let l = &st.songs[s].charts;
+        l.iter()
+            .position(|c| c.keys == now.keys && c.name == now.name)
+            .or(l.iter().position(|c| c.keys == now.keys))
+            .unwrap_or(0)
+    }
+
+    fn step(&mut self, d: i32) {
+        let Some(at) = self.shown.iter().position(|&i| i == self.song) else {
+            if let Some(&s) = self.shown.first() {
+                let a = self.alike(s);
+                self.select(s, a)
+            }
+            return;
+        };
+        if !self
+            .rows
+            .iter()
+            .any(|r| matches!(r.what, What::Song(i) if i == self.song))
+        {
+            let p = self.pick();
+            return self.select(self.song, p);
+        }
+        let c = self.pick() as i32 + d;
+        if c >= 0 && (c as usize) < self.st().songs[self.song].charts.len() {
+            return self.select(self.song, c as usize);
+        }
+        let n = at as i32 + d;
+        if n >= 0 && (n as usize) < self.shown.len() {
+            let s = self.shown[n as usize];
+            let c = if d > 0 { 0 } else { self.st().songs[s].charts.len() - 1 };
+            self.select(s, c)
+        }
+    }
+
+    fn hop(&mut self, d: i32) {
+        if self.shown.is_empty() {
+            return;
+        }
+        let n = self.shown.len() as i32;
+        let at = self
+            .shown
+            .iter()
+            .position(|&i| i == self.song)
+            .map_or(0, |a| a as i32 + d);
+        let s = self.shown[at.rem_euclid(n) as usize];
+        if s != self.song {
+            let a = self.alike(s);
+            self.select(s, a)
+        }
+    }
+
+    fn hop_pack(&mut self, d: i32) {
+        let Some(mut i) = self.shown.iter().position(|&i| i == self.song).map(|x| x as i32) else {
+            return;
+        };
+        let st = self.st();
+        let h = |i: i32| {
+            self.shown.get(i as usize).map(|&s| {
+                if st.set.pin.contains(&st.songs[s].id) {
+                    "*".to_string()
+                } else {
+                    st.folder_of(&st.songs[s])
+                }
+            })
+        };
+        let p = h(i);
+        while i >= 0 && h(i).is_some() && h(i) == p {
+            i += d
+        }
+        if d < 0 && i >= 0 {
+            let q = h(i);
+            while i > 0 && h(i - 1) == q {
+                i -= 1
+            }
+        }
+        if i >= 0 && h(i).is_some() {
+            let s = self.shown[i as usize];
+            let a = self.alike(s);
+            self.select(s, a)
+        }
+    }
+
+    fn toggle(&mut self, p: &str) {
+        // the folder you clicked stays under your mouse, everything else moves around it
+        let id = format!("p{p}");
+        let y0 = self.rows.iter().find(|r| r.id == id).map_or(0., |r| r.y);
+        let open = self.is_open(p);
+        if self.searching() {
+            if open {
+                self.shut.insert(p.into());
+            } else {
+                self.shut.remove(p);
+            }
+        } else {
+            self.set().open = if open { up(p) } else { p.into() }
+        }
+        self.save();
+        self.layout();
+        let d = self.rows.iter().find(|r| r.id == id).map_or(0., |r| r.y) - y0;
+        for v in self.at.values_mut() {
+            *v += d
+        }
+        self.pos += d;
+        self.goal = self.pos
+    }
+
+    fn mark(&mut self, star: bool, id: String) {
+        let s = self.set();
+        let l = if star { &mut s.star } else { &mut s.pin };
+        if let Some(i) = l.iter().position(|x| *x == id) {
+            l.remove(i);
+        } else {
+            l.push(id)
+        }
+        self.save();
+        self.layout();
+        self.centre()
+    }
+
+    // ---- playing
+    /// Puts on the skin and layout for the picked chart. The pictures load beside the game.
+    /// Shows the pictures of the song you are on. They load beside the game, once you stop on a song.
+    fn hang(&mut self, p: &mut Pen) {
+        if let Some((id, l)) = self.new_art.take() {
+            if id == self.art_of {
+                for o in [self.back.take(), self.card.take()].into_iter().flatten() {
+                    p.drop_pictures(o.tex, 1)
+                }
+                let mut put = |i: Option<skin::Image>| {
+                    i.map(|i| {
+                        let (w, h) = (i.w as f32, i.h as f32);
+                        Shown {
+                            tex: p.add_pictures(vec![i]),
+                            w,
+                            h,
+                        }
+                    })
+                };
+                let [a, b] = l;
+                self.back = put(a);
+                self.card = put(b);
+                self.art_at = Instant::now()
+            }
+        }
+        if matches!(self.scene, Scene::Play | Scene::Pause) {
+            return;
+        }
+        let id = &self.st().songs[self.song].id;
+        if *id != self.art_of {
+            let id = id.clone();
+            self.art_of = id.clone();
+            self.art_job = Some((id, Instant::now() + Duration::from_millis(90)));
+            for o in [self.back.take(), self.card.take()].into_iter().flatten() {
+                p.drop_pictures(o.tex, 1)
+            }
+        }
+        if self.art_job.as_ref().map_or(false, |j| Instant::now() >= j.1) {
+            let (id, _) = self.art_job.take().unwrap();
+            let (d, tx) = (self.st().song_dir(&id), self.news.0.clone());
+            std::thread::spawn(move || {
+                let l = crate::art::open(&d);
+                if l.iter().any(|x| x.is_some()) {
+                    let _ = tx.send(News::Art(id, l));
+                }
+            });
+        }
+    }
+
+    fn dress(&mut self, p: &mut Pen) {
+        if self.art == 0 {
+            self.art = p.add_pictures(field::mine_art())
+        }
+        for (j, k, t) in std::mem::take(&mut self.thumbs) {
+            self.thumb(p, j, k, t)
+        }
+        for i in self.old_thumbs.drain(..) {
+            p.drop_pictures(i, 1)
+        }
+        if let Some(mut r) = self.fresh.take() {
+            let l = std::mem::take(&mut r.images);
+            let n = l.len() as u32;
+            let a = p.add_pictures(l);
+            r.settle(a);
+            if let Some((o, n)) = self.ready.take() {
+                p.drop_pictures(o.first, n)
+            }
+            self.ready = Some((r, n));
+            self.skin_wait = false;
+            if let Some(a) = self.play_next.take() {
+                self.begin(a)
+            }
+        }
+        if matches!(self.scene, Scene::Play | Scene::Pause) {
+            return;
+        }
+        let st = self.st();
+        let k = st.songs[self.song].charts[st.set.pick].keys;
+        if self.skin_for.as_ref().map_or(false, |x| x.0 == st.set.skin && x.1 == k) {
+            return;
+        }
+        let id = st.set.skin.clone();
+        let s = st.skins.iter().find(|s| s.id == id).cloned();
+        self.skin_for = Some((id.clone(), k));
+        self.skin_job += 1;
+        if let Some((o, n)) = self.ready.take() {
+            p.drop_pictures(o.first, n)
+        }
+        match s {
+            None => {
+                self.set().use_look("plain", Look::default());
+                self.skin_wait = false
+            }
+            Some(s) => {
+                let base = s.look(k);
+                self.set().use_look(&format!("{id}:{k}"), base);
+                let look = self.cfg().look.clone();
+                self.skin_wait = true;
+                let (tx, job) = (self.news.0.clone(), self.skin_job);
+                std::thread::spawn(move || {
+                    let _ = tx.send(News::Skin(job, Box::new(skin::prepare(&s, k, &look))));
+                });
+            }
+        }
+    }
+
+    /// Loads the skin again with other pictures. The old ones stay up until the new ones are ready.
+    fn redress(&mut self) {
+        let Some((id, k)) = self.skin_for.clone() else { return };
+        let Some(s) = self.st().skins.iter().find(|s| s.id == id).cloned() else {
+            return;
+        };
+        let look = self.cfg().look.clone();
+        self.skin_job += 1;
+        self.skin_wait = true;
+        let (tx, job) = (self.news.0.clone(), self.skin_job);
+        std::thread::spawn(move || {
+            let _ = tx.send(News::Skin(job, Box::new(skin::prepare(&s, k, &look))));
+        });
+    }
+
+    fn begin(&mut self, auto: bool) {
+        if self.skin_wait || !self.pitched() {
+            self.play_next = Some(auto);
+            return;
+        }
+        let p0 = self.sound_now();
+        let Some(p) = self.pcm.clone() else { return };
+        let pick = self.pick();
+        self.seed = self
+            .seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let st = self.st();
+        let s = &st.songs[self.song];
+        let c = &s.charts[pick];
+        if c.notes.is_empty() {
+            self.say = "This chart is empty.".into();
+            return;
+        }
+        let extra = if st.set.mods.sv || st.set.mods.mines {
+            st.extras(s, c)
+        } else {
+            Extras::default()
+        };
+        let run = Run::new(
+            s,
+            c,
+            auto,
+            st.set.rate,
+            st.set.judge,
+            st.set.rel,
+            st.set.mods,
+            self.seed,
+            &extra,
+        );
+        self.codes = st.set.keys[&c.keys].iter().map(|k| input::code_of(k)).collect();
+        let rate = run.rate;
+        self.run = Some(run);
+        let (p, sp) = p0.unwrap_or((p, rate));
+        self.audio.play(p, -2. * rate / (rate / sp), sp, 0., 0.);
+        while self.input.keys.try_recv().is_ok() {}
+        self.scene = Scene::Play;
+        self.popup = Popup::None;
+        self.preview = false;
+        self.meter = Meter::default();
+        self.typing = false;
+    }
+
+    fn song_time(&self, t: Instant) -> Option<f64> {
+        let r = self.run.as_ref()?;
+        Some(self.audio.at(t, r.rate)? - self.cfg().offset / 1000.)
+    }
+
+    fn scroll_by(&mut self, d: f64) {
+        let s = self.set();
+        s.speed = (s.speed + d).clamp(10., 45.);
+        self.speed_at = Some(Instant::now());
+        self.save()
+    }
+
+    fn pause(&mut self) {
+        if self.scene != Scene::Play {
+            return;
+        }
+        if self.testing {
+            return self.test_end();
+        }
+        if let Some(r) = &mut self.run {
+            self.paused = r.now;
+            r.down.fill(false)
+        }
+        self.audio.stop();
+        self.scene = Scene::Pause
+    }
+
+    fn resume(&mut self) {
+        let Some(p) = self.pcm.clone() else { return };
+        let off = self.cfg().offset / 1000.;
+        let at = self.paused + off;
+        let Some(r) = &mut self.run else { return };
+        for l in &mut r.lanes {
+            for n in l {
+                if n.state == State::Holding {
+                    n.life = 6.8
+                }
+            }
+        }
+        let rate = r.rate;
+        r.now = self.paused;
+        let (p, sp) = self.sound_now().unwrap_or((p, rate));
+        let z = rate / sp;
+        self.audio.play(p, (at - 1.2 * rate) / z, sp, 0., at / z);
+        while self.input.keys.try_recv().is_ok() {}
+        self.scene = Scene::Play
+    }
+
+    /// Back to the menu. The song goes on from where it is, and only starts over when it had already ended.
+    fn menu(&mut self) {
+        let (from, len) = (self.scene, self.pcm.as_ref().map_or(0., |p| p.seconds()));
+        let now = if self.hushed.is_some() {
+            self.music_at()
+        } else {
+            self.audio
+                .at(Instant::now(), self.cfg().rate)
+                .filter(|_| self.audio.playing())
+        };
+        let at = match from {
+            Scene::Compose => self.left_at.take(),
+            Scene::Pause => Some(self.paused.max(0.)),
+            _ => now,
+        }
+        .filter(|t| *t < len - 1.);
+        let on =
+            self.cfg().menu_song && at.is_some() && now.is_some() && !matches!(from, Scene::Compose | Scene::Pause);
+        if !on {
+            self.audio.stop()
+        }
+        self.run = None;
+        self.result = None;
+        self.scene = Scene::Menu;
+        self.layout();
+        self.centre();
+        if !on && self.cfg().menu_song {
+            self.music(at)
+        }
+    }
+
+    fn finish(&mut self) {
+        if self.hushed.is_some() {
+            self.hushed = Some(self.audio.at(Instant::now(), self.cfg().rate).unwrap_or(-1.));
+            self.audio.stop()
+        }
+        if self.testing {
+            return self.test_end();
+        }
+        if self.run.as_ref().map_or(true, |r| r.failed.is_some()) {
+            self.audio.stop()
+        }
+        let Some(r) = self.run.take() else { return };
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as f64;
+        let rec = Record::of(&r, at);
+        let (s, c) = (self.song, self.pick());
+        let new = if r.auto {
+            false
+        } else {
+            self.store.as_mut().unwrap().finish(s, c, &rec)
+        };
+        self.result = Some((rec, new, r.auto));
+        self.scene = Scene::Done
+    }
+
+    fn tick_play(&mut self, now: Instant) {
+        if let Some(t) = self.freeze {
+            let r = self.run.as_mut().unwrap();
+            while r.now < t {
+                r.update((r.now + 1. / 120.).min(t))
+            }
+            return;
+        }
+        while let Ok(k) = self.input.keys.try_recv() {
+            let Some(t) = self.song_time(k.at) else { continue };
+            if !self.focused {
+                continue;
+            }
+            if let Some(c) = self.codes.iter().position(|x| *x == k.code) {
+                let w = now.saturating_duration_since(k.at).as_secs_f64();
+                let r = self.run.as_mut().unwrap();
+                if r.auto {
+                    continue;
+                }
+                if k.down {
+                    if !r.down[c] {
+                        self.meter.key_sum += w;
+                        self.meter.key_n += 1;
+                        self.meter.key_worst = self.meter.key_worst.max(w)
+                    }
+                    r.press(c, t)
+                } else {
+                    r.release(c, t)
+                }
+            }
+        }
+        if let Some(t) = self.song_time(now) {
+            let r = self.run.as_mut().unwrap();
+            r.update(t);
+            let noise = std::mem::take(&mut r.noise);
+            if noise > 0 {
+                if let Some((s, _)) = &self.ready {
+                    for i in 0..2 {
+                        if noise & (1 << i) > 0 {
+                            if let Some(s) = &s.sounds[i] {
+                                self.audio.blip(s)
+                            }
+                        }
+                    }
+                }
+            }
+            let r = self.run.as_mut().unwrap();
+            if r.failed.is_some() || t > r.end + 1.2 * r.rate {
+                self.finish()
+            }
+        }
+    }
+
+    // ---- keys and mouse for the menus
+    fn text(&mut self, s: &str) {
+        if self.store.is_none() {
+            return;
+        }
+        if let Some((id, f)) = &mut self.field {
+            let num = *id > 2;
+            if f.chars().count() < 80 {
+                f.extend(
+                    s.chars()
+                        .filter(|c| !c.is_control() && (!num || c.is_ascii_digit() || matches!(c, '.' | '-'))),
+                )
+            }
+            return;
+        }
+        let t: String = s.chars().filter(|c| !c.is_control()).collect();
+        if t.is_empty() {
+            return;
+        }
+        if let Some(b) = self.text_box() {
+            if b.chars().count() < 80 {
+                b.push_str(&t)
+            }
+            self.skin_to = 0.
+        } else if self.typing {
+            self.query.push_str(&t);
+            self.shut.clear();
+            self.layout();
+            self.centre()
+        }
+    }
+
+    fn key(&mut self, name: &str, again: bool) {
+        if self.store.is_none() {
+            return;
+        }
+        if let Some((k, i)) = self.wait_key {
+            if name != "Escape" && input::code_of(name) != 0 {
+                let l = self.set().keys.get_mut(&k).unwrap();
+                let old = l[i].clone();
+                if let Some(j) = l.iter().position(|x| x == name) {
+                    l[j] = old
+                }
+                l[i] = name.into();
+                self.save()
+            }
+            self.wait_key = None;
+            return;
+        }
+        match self.scene {
+            Scene::Edit => {
+                if name == "KeyK" {
+                    if !again {
+                        self.hush()
+                    }
+                } else {
+                    self.edit_key(name, again)
+                }
+            }
+            Scene::Compose => self.compose_key(name, again),
+            Scene::Play => {
+                if self.codes.contains(&input::code_of(name)) {
+                    return;
+                }
+                match name {
+                    "F3" => self.scroll_by(-1.),
+                    "F4" => self.scroll_by(1.),
+                    "Escape" => self.pause(),
+                    "Backquote" if !again => {
+                        if self.testing {
+                            self.test_end();
+                            return self.test_here();
+                        }
+                        let a = self.run.as_ref().map_or(false, |r| r.auto);
+                        self.begin(a)
+                    }
+                    "ArrowUp" | "ArrowDown" => {
+                        let s = self.set();
+                        s.speed = (s.speed + if name == "ArrowUp" { 1. } else { -1. }).clamp(10., 45.);
+                        self.save()
+                    }
+                    _ => {}
+                }
+            }
+            Scene::Pause => match name {
+                "Escape" | "Enter" if !again => self.resume(),
+                "Backquote" => {
+                    let a = self.run.as_ref().map_or(false, |r| r.auto);
+                    self.begin(a)
+                }
+                _ => {}
+            },
+            Scene::Done => match name {
+                "KeyK" if !again => self.hush(),
+                "Escape" if !again => self.menu(),
+                "Backquote" | "Enter" if !again => {
+                    let a = self.result.as_ref().map_or(false, |r| r.2);
+                    self.begin(a)
+                }
+                _ => {}
+            },
+            Scene::Menu => {
+                if self.ctx.is_some() {
+                    if name == "Escape" {
+                        self.ctx = None
+                    }
+                    return;
+                }
+                if name == "KeyZ" && self.mods_down.0 && !again && !self.typing {
+                    return self.undelete();
+                }
+                if self.popup != Popup::None {
+                    match name {
+                        "Escape" if self.skin_typing => self.skin_typing = false,
+                        "Escape" => self.close(),
+                        "Enter" if self.popup == Popup::Folder => self.folder_done(),
+                        "Enter" if self.popup == Popup::Forge => {
+                            if self.make.naming {
+                                self.forge_done()
+                            }
+                        }
+                        "Backspace" if self.boxed() => {
+                            if let Some(b) = self.text_box() {
+                                b.pop();
+                            }
+                        }
+                        _ if self.boxed() => {}
+                        "KeyS" if self.popup == Popup::Settings && !again => {
+                            self.log = None;
+                            self.close()
+                        }
+                        "KeyM" if self.popup == Popup::Mods && !again => self.close(),
+                        "KeyK" if !again => self.hush(),
+                        _ => {}
+                    }
+                    return;
+                }
+                if self.typing {
+                    match name {
+                        "Escape" => {
+                            if self.query.is_empty() {
+                                self.typing = false
+                            } else {
+                                self.query.clear();
+                                self.layout();
+                                self.centre()
+                            }
+                        }
+                        "Enter" => {
+                            if !self.shown.contains(&self.song) {
+                                if let Some(&s) = self.shown.first() {
+                                    let a = self.alike(s);
+                                    self.select(s, a)
+                                }
+                            }
+                            self.typing = false
+                        }
+                        "Backspace" => {
+                            self.query.pop();
+                            self.layout();
+                            self.centre()
+                        }
+                        "ArrowDown" => self.step(1),
+                        "ArrowUp" => self.step(-1),
+                        _ => {}
+                    }
+                    return;
+                }
+                match name {
+                    "ArrowDown" => self.step(1),
+                    "ArrowUp" => self.step(-1),
+                    "ArrowRight" => self.hop(1),
+                    "ArrowLeft" => self.hop(-1),
+                    "PageDown" => self.hop_pack(1),
+                    "PageUp" => self.hop_pack(-1),
+                    _ if again => {}
+                    "Enter" | "NumpadEnter" => self.begin(false),
+                    "Space" => {
+                        self.preview = !self.preview;
+                        self.mini = None;
+                        if self.preview && !self.going() {
+                            self.music(None)
+                        } else if !self.preview && !self.cfg().menu_song {
+                            self.audio.stop()
+                        }
+                    }
+                    "KeyS" | "KeyO" => {
+                        self.popup = Popup::Settings;
+                        self.scroll = 0.
+                    }
+                    "KeyM" => self.popup = Popup::Mods,
+                    "KeyK" => self.hush(),
+                    "KeyC" => self.customize(),
+                    "KeyE" => {
+                        let c = self.pick();
+                        self.compose(c)
+                    }
+                    "Slash" => self.typing = true,
+                    "KeyF" | "KeyP" => {
+                        let id = self.st().songs[self.song].id.clone();
+                        self.mark(name == "KeyF", id)
+                    }
+                    "Minus" | "NumpadSubtract" => self.rate(-0.05),
+                    "Equal" | "NumpadAdd" => self.rate(0.05),
+                    "Escape" if self.searching() => {
+                        self.query.clear();
+                        self.star_only = false;
+                        self.filter = Filter::default();
+                        self.layout();
+                        self.centre()
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        if self.log.take().is_some() && self.popup == Popup::Settings {
+            return;
+        }
+        self.popup = Popup::None;
+        self.wait_key = None;
+        self.skin_typing = false;
+        self.save()
+    }
+
+    fn rate(&mut self, d: f64) {
+        let at = self.music_at();
+        let s = self.set();
+        s.rate = (((s.rate + d) * 20.).round() / 20.).clamp(0.5, 2.);
+        self.save();
+        if let Some(t) = at {
+            self.music(Some(t))
+        }
+    }
+
+    fn folder_done(&mut self) {
+        let name: String = self.box_text.trim().replace(['/', '\\'], "-");
+        if name.is_empty() {
+            return;
+        }
+        let p = join(&self.box_in, &name);
+        if let Some(old) = self.box_of.clone() {
+            if p != old && !inside(&self.box_in, &old) {
+                self.move_path(&old, &p)
+            }
+        }
+        let s = self.set();
+        if !s.folders.contains(&p) {
+            s.folders.push(p.clone())
+        }
+        s.open = p.clone();
+        self.close();
+        self.layout();
+        if let Some(r) = self.rows.iter().find(|r| r.id == format!("p{p}")) {
+            self.goal = r.y + 28.
+        }
+    }
+
+    fn move_path(&mut self, a: &str, b: &str) {
+        let to = |p: &str| {
+            if inside(p, a) {
+                join(b, p[a.len()..].trim_start_matches('/'))
+            } else {
+                p.to_string()
+            }
+        };
+        let l: Vec<(String, String)> = {
+            let st = self.st();
+            st.songs
+                .iter()
+                .map(|s| (s.id.clone(), st.folder_of(s)))
+                .filter(|x| inside(&x.1, a))
+                .collect()
+        };
+        let s = self.set();
+        for (id, p) in l {
+            s.home.insert(id, to(&p));
+        }
+        s.folders = s.folders.iter().map(|x| to(x)).filter(|x| !x.is_empty()).collect();
+        s.pin = s
+            .pin
+            .iter()
+            .map(|x| x.strip_prefix("pack:").map_or(x.clone(), |p| format!("pack:{}", to(p))))
+            .filter(|x| x != "pack:")
+            .collect();
+        s.open = to(&s.open.clone())
+    }
+
+    /// Adds songs, skins or a backup. The songs wait in another thread meanwhile, so the window stays alive.
+    fn take_files(&mut self, p: Vec<PathBuf>) {
+        if self.scene == Scene::Edit {
+            self.customize_done()
+        }
+        if self.scene == Scene::Compose {
+            self.compose_done()
+        }
+        if self.scene != Scene::Menu || p.is_empty() {
+            return;
+        }
+        self.preview = false;
+        self.typing = false;
+        let Some(mut st) = self.store.take() else { return };
+        self.song_id = Some(st.songs[self.song].id.clone());
+        if self.pcm.is_none() {
+            self.audio.stop();
+            self.load += 1
+        }
+        self.load_at = None;
+        self.fast_job = None;
+        self.fast_from = None;
+        self.play_next = None;
+        self.scrub = None;
+        self.popup = Popup::None;
+        self.busy = "Reading your files".into();
+        let tx = self.news.0.clone();
+        std::thread::spawn(move || {
+            let t = tx.clone();
+            let r = st.take(&p, &mut |m| {
+                let _ = t.send(News::Say(m));
+            });
+            let _ = tx.send(News::Backup(Box::new(st), r));
+        });
+    }
+
+    fn browse(&self) {
+        #[cfg(windows)]
+        {
+            let tx = self.news.0.clone();
+            std::thread::spawn(move || {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter(
+                        "Songs, skins and backups",
+                        &["osz", "qp", "osk", "zip", "7z", "osu", "qua", "sm", "ssc"],
+                    )
+                    .pick_files()
+                {
+                    let _ = tx.send(News::Picked(p));
+                }
+            });
+        }
+    }
+
+    /// Asks where to save, then writes the file beside the game.
+    fn export(&mut self, k: export::Kind, to: Option<PathBuf>) {
+        let st = Store::open();
+        let i = self.song;
+        let c = self.pick();
+        let title = self.st().songs[i].title.clone();
+        let charts: Vec<usize> = if self.one {
+            vec![c]
+        } else {
+            (0..self.st().songs[i].charts.len()).collect()
+        };
+        let tx = self.news.0.clone();
+        self.popup = Popup::None;
+        std::thread::spawn(move || {
+            let name = format!("{}.{}", export::file_safe(&title), k.ext());
+            let Some(p) = to.or_else(|| ask_save(&name, k.ext())) else {
+                return;
+            };
+            let _ = tx.send(News::Toast("Exporting".into()));
+            let r = st
+                .songs
+                .iter()
+                .find(|s| s.title == title)
+                .ok_or("That song is gone.".to_string())
+                .and_then(|s| export::export(&st, s, &charts, k, &p));
+            let _ = tx.send(News::Toast(r.unwrap_or_else(|e| format!("Could not export. {e}"))));
+        });
+    }
+
+    fn save_backup(&mut self, to: Option<PathBuf>) {
+        self.save();
+        let st = Store::open();
+        let w = self.want;
+        let tx = self.news.0.clone();
+        self.popup = Popup::None;
+        std::thread::spawn(move || {
+            let Some(p) = to.or_else(|| ask_save("Featherkey backup.zip", "zip")) else {
+                return;
+            };
+            let t = tx.clone();
+            let r = export::backup(&st, w, &p, &mut |m| {
+                let _ = t.send(News::Toast(m));
+            });
+            let _ = tx.send(News::Toast(
+                r.unwrap_or_else(|e| format!("Could not save the backup. {e}")),
+            ));
+        });
+    }
+
+    /// A picture dropped on the menu becomes the background of the song you are on.
+    fn new_back(&mut self, f: &std::path::Path) {
+        let s = &self.st().songs[self.song];
+        let (id, t) = (s.id.clone(), s.title.clone());
+        let r = std::fs::read(f)
+            .map_err(|e| e.to_string())
+            .and_then(|b| self.st().set_back(&id, &b));
+        self.art_of.clear();
+        self.toast = Some((
+            match r {
+                Ok(_) => format!("That is the picture of {t} now."),
+                Err(e) => e,
+            },
+            Instant::now(),
+        ))
+    }
+
+    /// What else you can do with a song.
+    fn more_box(&mut self, p: &mut Pen) {
+        let i = self.song;
+        let c = self.pick();
+        let (title, own, mine, name) = {
+            let s = &self.st().songs[i];
+            (
+                s.title.clone(),
+                !s.id.starts_with("built-in:"),
+                s.charts[c].mine,
+                format!("{}K {}", s.charts[c].keys, s.charts[c].name),
+            )
+        };
+        let (x, y, w, _) = self.popup_box(p, 480., if mine { 412. } else { 356. });
+        let (ix, iw) = (x + 28., w - 56.);
+        p.text_in(&title, ix, y + 38., iw, 26., true, WHITE);
+        p.text("New empty chart", ix, y + 80., 15., false, SOFT, Align::Left);
+        for (j, k) in [4usize, 5, 6].iter().enumerate() {
+            let q = (iw - 16.) / 3.;
+            if self
+                .ui
+                .button(p, ix + j as f32 * (q + 8.), y + 94., q, 44., &format!("{k}K"), false)
+                && self.pcm.is_some()
+            {
+                return self.new_chart(*k);
+            }
+        }
+        if self.ui.button(p, ix, y + 156., iw, 44., "Move to folder", false) {
+            self.box_in = {
+                let st = self.st();
+                st.folder_of(&st.songs[i])
+            };
+            self.popup = Popup::Move;
+            self.ui.released = false;
+            return;
+        }
+        if self.ui.button(p, ix, y + 208., iw, 44., "Export", false) {
+            self.popup = Popup::Export;
+            self.ui.released = false;
+            return;
+        }
+        let mut by = y + 260.;
+        if mine {
+            let sure = self.sure.map_or(false, |t| t.elapsed() < Duration::from_secs(3));
+            let half = if own { (iw - 8.) / 2. } else { iw };
+            if self.ui.button(
+                p,
+                ix,
+                by,
+                half,
+                44.,
+                &if sure && !self.sure_song {
+                    "Really delete?".into()
+                } else {
+                    format!("Delete {name}")
+                },
+                false,
+            ) {
+                if sure && !self.sure_song {
+                    self.delete_chart(i, c)
+                } else {
+                    self.sure = Some(Instant::now());
+                    self.sure_song = false
+                }
+                return;
+            }
+            if own
+                && self.ui.button(
+                    p,
+                    ix + half + 8.,
+                    by,
+                    half,
+                    44.,
+                    if sure && self.sure_song {
+                        "Really delete?"
+                    } else {
+                        "Delete the song"
+                    },
+                    false,
+                )
+            {
+                if sure && self.sure_song {
+                    let t = self.st().songs[i].title.clone();
+                    self.delete_songs(vec![i], t)
+                } else {
+                    self.sure = Some(Instant::now());
+                    self.sure_song = true
+                }
+                return;
+            }
+            by += 56.
+        }
+        if self.ui.button(p, ix, by + 14., iw, 44., "Close", false) {
+            self.close()
+        }
+    }
+
+    fn export_box(&mut self, p: &mut Pen) {
+        let (x, y, w, _) = self.popup_box(p, 560., 380.);
+        let s = &self.st().songs[self.song];
+        let c = &s.charts[self.pick()];
+        let (n, one) = (
+            s.charts.iter().filter(|c| !c.notes.is_empty()).count(),
+            format!("Only {}K {}", c.keys, c.name),
+        );
+        let title = s.title.clone();
+        p.text("Export", x + 28., y + 38., 28., true, WHITE, Align::Left);
+        p.text_in(&title, x + 28., y + 70., w - 56., 16., false, SOFT);
+        let (ix, iw) = (x + 28., w - 56.);
+        let all = if n == 1 {
+            "This chart".to_string()
+        } else {
+            format!("All {n} charts")
+        };
+        if n == 1 {
+            self.one = false;
+            self.ui.pick(p, ix, y + 92., iw, &[&one[5..]], 0);
+        } else if let Some(i) = self.ui.pick(p, ix, y + 92., iw, &[&all, &one], self.one as usize) {
+            self.one = i == 1
+        }
+        let half = (iw - 10.) / 2.;
+        for (i, (t, sub, k)) in [
+            ("osu!", ".osz", export::Kind::Osu),
+            ("Quaver", ".qp", export::Kind::Quaver),
+            ("Etterna", ".zip with a song folder", export::Kind::Etterna),
+            ("Featherkey", ".txt, the notes without the sound", export::Kind::Own),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (bx, by) = (ix + (i % 2) as f32 * (half + 10.), y + 150. + (i / 2) as f32 * 76.);
+            let hit = self.ui.click(bx, by, half, 66.);
+            p.round(
+                bx,
+                by,
+                half,
+                66.,
+                6.,
+                if self.ui.over(bx, by, half, 66.) { LINE } else { MID },
+            );
+            p.text(t, bx + 16., by + 23., 18., true, WHITE, Align::Left);
+            p.text_in(sub, bx + 16., by + 46., half - 32., 13.5, false, SOFT);
+            if hit {
+                return self.export(k, None);
+            }
+        }
+        if self.ui.button(p, ix, y + 314., iw, 44., "Cancel", false) {
+            self.close()
+        }
+    }
+
+    fn browse_folder(&self) {
+        #[cfg(windows)]
+        {
+            let tx = self.news.0.clone();
+            std::thread::spawn(move || {
+                if let Some(p) = rfd::FileDialog::new().pick_folders() {
+                    let _ = tx.send(News::Picked(p));
+                }
+            });
+        }
+    }
+
+    // ---- one frame
+    fn news(&mut self) {
+        while let Ok(n) = self.news.1.try_recv() {
+            match n {
+                News::Audio(id, r) if id == self.load => match r {
+                    Ok(p) => {
+                        self.pcm = Some(Arc::new(p));
+                        self.loading.clear();
+                        if std::mem::take(&mut self.edit_next) && self.scene == Scene::Menu {
+                            let c = self.pick();
+                            self.compose(c);
+                            continue;
+                        }
+                        if let Some(a) = self.start_next.take() {
+                            if self.scene == Scene::Menu {
+                                self.begin(a);
+                                continue;
+                            }
+                        }
+                        if self.scene == Scene::Menu {
+                            self.music(None)
+                        }
+                    }
+                    Err(e) => self.loading = format!("Song did not load. {e}"),
+                },
+                News::Audio(..) => {}
+                News::Skin(id, r) => {
+                    if id == self.skin_job {
+                        self.fresh = Some(r)
+                    }
+                }
+                News::Thumb(j, k, t) => self.thumbs.push((j, k, t)),
+                News::Made(j, r) => self.made = Some((j, r)),
+                News::Forged(r) => self.forged(r),
+                News::Art(id, l) => self.new_art = Some((id, l)),
+                News::Peek(k, l, r) => self.peeked.push((k, l, r)),
+                News::Fast(j, r, p) => {
+                    if self.fast_job == Some((j, r)) {
+                        self.fast_job = None;
+                        self.fast = Some((j, r, Arc::new(p)));
+                        if let Some(a) = self.play_next.take() {
+                            self.begin(a)
+                        } else if let Some(t) = self.fast_from.take() {
+                            let t = self.music_at().filter(|_| self.audio.playing()).unwrap_or(t);
+                            self.music(Some(t))
+                        }
+                    }
+                }
+                News::Toast(m) => self.toast = Some((m, Instant::now())),
+                News::Mine(p) => {
+                    if self.store.is_some() {
+                        self.my_picture(&p)
+                    }
+                }
+                News::Say(m) => self.busy = m,
+                News::Picked(p) => self.take_files(p),
+                News::Backup(s, r) => {
+                    self.games.clear();
+                    self.hard.clear();
+                    let was = self.song_id.take();
+                    self.store = Some(*s);
+                    self.busy.clear();
+                    let m = match r {
+                        Ok(m) | Err(m) => m,
+                    };
+                    let (at, n) = {
+                        let st = self.st();
+                        let a = st.songs.iter().position(|x| x.title == st.set.song).unwrap_or(0);
+                        (a, st.songs[a].charts.len())
+                    };
+                    self.song = at;
+                    let v = self.cfg().vol;
+                    let s = self.set();
+                    s.pick = s.pick.min(n - 1);
+                    self.audio.volume(v as f32 / 100.);
+                    self.at.clear();
+                    self.skin_for = None;
+                    self.open_to(self.song);
+                    self.layout();
+                    self.centre();
+                    if self.pcm.is_none() || self.st().opened || was != Some(self.st().songs[at].id.clone()) {
+                        self.fetch()
+                    } else if !self.going() {
+                        self.music(None)
+                    }
+                    self.save();
+                    self.toast = Some((m, Instant::now()));
+                    self.gone.clear();
+                    self.edit_next = std::mem::take(&mut self.store.as_mut().unwrap().opened)
+                }
+            }
+        }
+        if let Some(t) = self.load_at {
+            if Instant::now() >= t && self.store.is_some() {
+                self.load_at = None;
+                self.fetch_now()
+            }
+        }
+    }
+
+    /// Draws everything and answers clicks.
+    fn draw(&mut self, p: &mut Pen) {
+        self.frame += 1;
+        self.news();
+        self.audio.sync();
+        let now = Instant::now();
+        let dt = now.duration_since(self.last).as_secs_f32().min(0.05);
+        self.last = now;
+        if self.store.is_none() {
+            let (w, h) = (p.width(), p.height());
+            let b = self.busy.clone();
+            p.text("Featherkey", w / 2., h / 2. - 26., 34., true, WHITE, Align::Center);
+            p.text(&b, w / 2., h / 2. + 20., 17., false, SOFT, Align::Center);
+            return;
+        }
+        self.script();
+        if self.store.is_none() {
+            return;
+        }
+        if !self.dropped.is_empty() {
+            let l = std::mem::take(&mut self.dropped);
+            self.take_files(l);
+            if self.store.is_none() {
+                return;
+            }
+        }
+        self.dress(p);
+        self.hang(p);
+        self.made(p);
+        let away = self.ctx.is_some().then(|| {
+            let u = &mut self.ui;
+            let o = (u.x, u.y, u.pressed, u.released, u.rclick);
+            u.x = -9999.;
+            u.y = -9999.;
+            u.pressed = false;
+            u.released = false;
+            u.rclick = false;
+            u.wheel = 0.;
+            o
+        });
+        let had = self.ctx.is_some();
+        if self.scene == Scene::Play {
+            self.tick_play(Instant::now())
+        }
+        if self.dirty {
+            self.layout()
+        }
+        match self.scene {
+            Scene::Menu => self.menu_screen(p, dt),
+            Scene::Play | Scene::Pause => self.play_screen(p),
+            Scene::Done => self.done_screen(p),
+            Scene::Edit => self.edit_screen(p, dt),
+            Scene::Compose => self.compose_screen(p, dt),
+        }
+        self.peek_card(p);
+        if let Some((x, y, a, b, c)) = away {
+            let u = &mut self.ui;
+            u.x = x;
+            u.y = y;
+            u.pressed = a;
+            u.released = b;
+            u.rclick = c
+        }
+        if self.ctx.is_some() {
+            if !had {
+                self.ctx_new = true
+            }
+            self.ctx_menu(p)
+        }
+        if self.cfg().video.fps {
+            let (d, _) = self.audio.delay();
+            let m = &self.meter;
+            let mut t = format!("{:.0} fps, slowest {:.1} ms, sound {:.0} ms", m.fps, m.slow, d * 1000.);
+            if self.scene == Scene::Play && m.key_top > 0. {
+                t += &format!(", keys read within {:.2} ms", m.key_top)
+            }
+            let h = p.height();
+            if self.scene == Scene::Menu {
+                p.text(&t, 178., 29., 14., false, SOFT, Align::Left)
+            } else {
+                p.loud(&t, 14., h - 18., 14., SOFT, Align::Left)
+            }
+        }
+        self.meter.tick(now);
+        self.ui.next();
+    }
+
+    fn play_screen(&mut self, p: &mut Pen) {
+        let (w, h) = (p.width(), p.height());
+        let set = self.cfg();
+        let Some(r) = &self.run else { return };
+        if set.back_play > 0 {
+            if let Some(b) = self.back {
+                b.cover(p, 0., 0., w, h, set.back_play as f32 / 100.)
+            }
+        }
+        field::draw(
+            p,
+            &field::Frame {
+                run: r,
+                look: &set.look,
+                skin: self.ready.as_ref().map(|x| &*x.0),
+                even: set.even,
+                fit: set.fit,
+                speed: set.speed,
+                mine: set.mine,
+                hitboxes: set.boxes,
+                art: self.art,
+                keys: set.keys.get(&r.lanes.len()).map(|x| x.as_slice()),
+                mini: false,
+                edit: false,
+                boxes: None,
+            },
+            w,
+            h,
+        );
+        if let Some(t) = self.speed_at {
+            let a = (1.2 - t.elapsed().as_secs_f32()) * 4.;
+            if a > 0. {
+                p.loud(
+                    &format!("Scroll speed {:.0}", set.speed),
+                    w / 2.,
+                    40.,
+                    22.,
+                    alpha(WHITE, a.min(1.)),
+                    Align::Center,
+                )
+            }
+        }
+        if self.scene == Scene::Pause {
+            p.rect(0., 0., w, h, alpha(BLACK, 0.91));
+            let (x, y) = (w / 2. - 160., h / 2. - 130.);
+            p.text("Paused", w / 2., y, 44., true, WHITE, Align::Center);
+            let auto = r.auto;
+            if self.ui.button(p, x, y + 50., 320., 52., "Keep playing", true) {
+                self.resume()
+            } else if self.ui.button(p, x, y + 112., 320., 48., "Restart", false) {
+                self.begin(auto)
+            } else if self.ui.button(p, x, y + 170., 320., 48., "Back to menu", false) {
+                self.menu()
+            }
+        }
+    }
+
+    fn done_screen(&mut self, p: &mut Pen) {
+        let (w, h) = (p.width(), p.height());
+        p.rect(0., 0., w, h, BLACK);
+        let Some((r, new, auto)) = self.result.clone() else {
+            return;
+        };
+        let st = self.st();
+        let s = &st.songs[self.song];
+        let c = &s.charts[st.set.pick];
+        let bw = (w - 48.).min(980.);
+        let x = (w - bw) / 2.;
+        let mut y = (h / 2. - 250.).max(20.);
+        p.text_in(&s.title, x, y + 26., bw, 44., true, WHITE);
+        let m = r.mods.names();
+        let what = format!(
+            "{}K {}, {:.2}x, judge {}{}{}",
+            c.keys,
+            c.name,
+            r.rate,
+            r.judge,
+            if r.rel { ", timed releases" } else { "" },
+            if m.is_empty() { m } else { format!(", {m}") }
+        );
+        p.text(&what, x, y + 64., 15., false, SOFT, Align::Left);
+        y += 100.;
+        let half = (bw - 36.) / 2.;
+        score(
+            p,
+            &r,
+            x,
+            y,
+            if auto {
+                ", played by the computer"
+            } else if new {
+                ", new best"
+            } else {
+                ""
+            },
+        );
+        field::counts(p, &r.counts, x, y + 104., half, 29.);
+        field::plot(p, &r, x + half + 36., y, half, 278.);
+        p.text(&average(&r), x + half + 36., y + 294., 14.5, false, SOFT, Align::Left);
+        y += 326.;
+        let fix = !auto && r.hits.len() >= 20 && r.mean.abs() >= 0.003;
+        let menu_w = 90.;
+        let fix_w = if fix { 150. } else { 0. };
+        if self.ui.button(
+            p,
+            x,
+            y,
+            bw - menu_w - 10. - if fix { fix_w + 10. } else { 0. },
+            50.,
+            "Play again",
+            true,
+        ) {
+            return self.begin(auto);
+        }
+        if fix
+            && self
+                .ui
+                .button(p, x + bw - menu_w - 10. - fix_w, y, fix_w, 50., "Fix my offset", false)
+        {
+            let s = self.set();
+            s.offset = (s.offset + r.mean * 1000.).round().clamp(-200., 200.);
+            let o = s.offset;
+            self.save();
+            if let Some(x) = &mut self.result {
+                x.0.mean = 0.
+            }
+            self.say = format!("Offset is now {o} ms.")
+        }
+        if self.ui.button(p, x + bw - menu_w, y, menu_w, 50., "Menu", false) {
+            self.menu()
+        }
+        if !self.say.is_empty() {
+            let t = self.say.clone();
+            p.text(&t, x, y + 74., 15., false, SOFT, Align::Left)
+        }
+    }
+
+    fn menu_screen(&mut self, p: &mut Pen, dt: f32) {
+        let (w, h) = (p.width(), p.height());
+        self.ui.off = self.popup != Popup::None;
+        if self.ui.pressed && !self.ui.off {
+            self.typing = false
+        }
+        let was = self.popup;
+        let lw = (w * 0.524).round();
+        let seen = (self.art_at.elapsed().as_secs_f32() * 6.).min(1.);
+        let back = self.back.filter(|_| self.cfg().back_menu > 0 && self.cfg().back_wide);
+        p.rect(0., 0., w, h, BLACK);
+        if let Some(b) = back {
+            let v = self.cfg().back_menu as f32 / 100.;
+            b.cover(p, 0., 0., w, h, v);
+            if seen < 1. {
+                p.rect(0., 0., lw, h, alpha(BLACK, 1. - seen));
+                p.rect(lw, 0., w - lw, h, alpha(BLACK, 1. - seen))
+            }
+        }
+        self.glass = if back.is_some() { 1. - 0.3 * seen } else { 1. };
+        self.wheel(p, 0., 112., lw, h - 112., dt);
+        self.bar(p, lw);
+        self.info(p, lw, 56., w - lw, h - 56.);
+        p.rect(0., 0., w, 56., BLACK);
+        p.rect(0., 55., w, 1., grey(38));
+        p.text("Featherkey", 20., 28., 18., true, WHITE, Align::Left);
+        let tw = p.text_width("Featherkey", 18., true);
+        p.text(env!("CARGO_PKG_VERSION"), 26. + tw, 29., 15., false, SOFT, Align::Left);
+        if self.ui.button(p, w - 126., 6., 114., 44., "Settings", false) {
+            self.popup = Popup::Settings;
+            self.scroll = 0.
+        }
+        if self.ui.button(p, w - 336., 6., 124., 44., "Customize", false) {
+            return self.customize();
+        }
+        if self
+            .ui
+            .button(p, w - 206., 6., 74., 44., "Mods", self.cfg().mods != Mods::default())
+        {
+            self.popup = Popup::Mods
+        }
+        self.ui.off = false;
+        if self.popup != was {
+            self.ui.pressed = false;
+            self.ui.released = false;
+            self.ui.wheel = 0.;
+            self.scroll = 0.;
+            self.scroll_to = 0.
+        }
+        match self.popup {
+            Popup::None => {}
+            Popup::Settings => self.settings(p, dt),
+            Popup::Mods => self.mods(p),
+            Popup::Filter => self.filters(p),
+            Popup::Folder | Popup::Move => self.folders(p),
+            Popup::Export => self.export_box(p),
+            Popup::More => self.more_box(p),
+            Popup::Skins => self.skins_box(p),
+            Popup::Forge => self.forge_box(p),
+        }
+        if let Some((t, at)) = self.toast.clone() {
+            // what the last import did
+            let tw = 620f32.min(w - 60.);
+            let l = p.wrap(&t, tw - 40., 16., false);
+            let th = l.len() as f32 * 23. + 30.;
+            let (x, y) = ((w - tw) / 2., h - th - 24.);
+            let left = 5. + t.len() as f32 / 18. - at.elapsed().as_secs_f32();
+            if left <= 0. || self.ui.click(x, y, tw, th) {
+                self.toast = None
+            } else {
+                p.fade = (left * 3.).min(1.);
+                p.round(x, y, tw, th, 10., MID);
+                p.outline(x, y, tw, th, 10., 1., grey(120));
+                for (i, s) in l.iter().enumerate() {
+                    p.text(s, x + 20., y + 26. + i as f32 * 23., 16., false, WHITE, Align::Left)
+                }
+                p.fade = 1.
+            }
+        }
+    }
+
+    fn bar(&mut self, p: &mut Pen, w: f32) {
+        if self.glass == 1. {
+            p.rect(0., 56., w, 56., BLACK)
+        }
+        let fw = w - 24. - 222. - 6.;
+        if self.ui.click(12., 62., fw, 44.) {
+            self.typing = true
+        }
+        p.round(12., 62., fw, 44., 6., PANEL);
+        p.outline(
+            12.,
+            62.,
+            fw,
+            44.,
+            6.,
+            if self.typing { 2. } else { 1. },
+            if self.typing { WHITE } else { LINE },
+        );
+        if self.query.is_empty() && !self.typing {
+            let n = self.st().songs.len();
+            p.text(
+                &format!("Search {n} song{}", if n == 1 { "" } else { "s" }),
+                27.,
+                84.,
+                16.,
+                false,
+                grey(120),
+                Align::Left,
+            )
+        } else {
+            let q = self.query.clone();
+            p.clip(20., 62., fw - 16., 44.);
+            let tw = p.text_width(&q, 16., false);
+            let x = 27. - (tw - fw + 40.).max(0.);
+            p.text(&q, x, 84., 16., false, WHITE, Align::Left);
+            if self.typing && self.frame / 60 % 2 == 0 {
+                p.rect(x + tw + 1., 74., 2., 20., WHITE)
+            }
+            p.unclip()
+        }
+        let x = 12. + fw + 6.;
+        if self.icon(
+            p,
+            x,
+            62.,
+            51.,
+            44.,
+            Icon::Filter,
+            self.filter != Filter::default(),
+            true,
+        ) {
+            self.popup = Popup::Filter
+        }
+        let x = x + 57.;
+        if self.icon(p, x, 62., 51., 44., Icon::Star, self.star_only, true) {
+            self.star_only = !self.star_only;
+            self.shut.clear();
+            self.layout();
+            self.centre()
+        }
+        if self.icon(p, x + 57., 62., 51., 44., Icon::Folder, false, true) {
+            self.popup = Popup::Folder;
+            self.box_of = None;
+            self.box_text.clear();
+            self.box_in.clear()
+        }
+        if self.icon(p, x + 114., 62., 51., 44., Icon::Plus, false, true) {
+            self.browse()
+        }
+    }
+
+    fn icon(&mut self, p: &mut Pen, x: f32, y: f32, w: f32, h: f32, i: Icon, on: bool, box_: bool) -> bool {
+        let o = self.ui.over(x, y, w, h);
+        if box_ {
+            p.round(
+                x,
+                y,
+                w,
+                h,
+                6.,
+                if on {
+                    WHITE
+                } else if o {
+                    LINE
+                } else {
+                    MID
+                },
+            )
+        }
+        let c = if box_ {
+            if on {
+                BLACK
+            } else {
+                WHITE
+            }
+        } else if on || o {
+            WHITE
+        } else {
+            grey(138)
+        };
+        draw_icon(p, i, x + w / 2., y + h / 2., c, on);
+        self.ui.click(x, y, w, h)
+    }
+
+    fn wheel(&mut self, p: &mut Pen, x: f32, y: f32, w: f32, h: f32, dt: f32) {
+        // moving: rows glide to where they belong
+        let over = self.ui.over(x, y, w, h);
+        if over && self.ui.wheel != 0. {
+            self.goal -= self.ui.wheel;
+            self.fling = 0.
+        }
+        if over && self.ui.pressed {
+            self.grab = Some((self.ui.y, self.pos, false, self.ui.y, Instant::now()));
+            self.fling = 0.
+        }
+        if let Some((y0, p0, moved, ly, lt)) = self.grab {
+            let d = self.ui.y - y0;
+            let m = moved || d.abs() > 6.;
+            if m && self.ui.held {
+                let t = lt.elapsed().as_secs_f32().max(0.001);
+                if self.ui.y != ly {
+                    self.fling = self.fling * 0.6 + (self.ui.y - ly) / t * 0.4
+                }
+                self.pos = p0 - d;
+                self.goal = self.pos
+            }
+            self.grab = if self.ui.held || self.ui.released {
+                Some((y0, p0, m, self.ui.y, Instant::now()))
+            } else {
+                if m {
+                    self.goal = self.pos - self.fling * 0.25
+                }
+                None
+            }
+        }
+        let dragging = self.grab.map_or(false, |g| g.2);
+        let ease = 1. - (-dt * 13.).exp();
+        let end = self.rows.last().map_or(0., |r| r.y + r.h);
+        if !dragging {
+            self.goal = self.goal.clamp(0., end.max(0.));
+            self.pos += (self.goal - self.pos) * ease
+        }
+        let glass = self.glass;
+        let soft = if glass < 1. { grey(200) } else { SOFT };
+        let calm = !dragging && (self.goal - self.pos).abs() < 3.;
+        let zoom = p.zoom;
+        let snap = |v: f32| (v * zoom).round() / zoom;
+        let pos = self.pos;
+        p.clip(x, y, w, h);
+        let rows = self.rows.clone();
+        let mut act: Option<(What, u8)> = None;
+        let pick = self.pick();
+        if rows.is_empty() {
+            p.text(
+                if self.star_only {
+                    "No starred songs yet. Press the star on a song."
+                } else if self.filter != Filter::default() {
+                    "No songs match these filters."
+                } else {
+                    "No songs match."
+                },
+                x + w / 2.,
+                y + h / 2.,
+                17.,
+                false,
+                SOFT,
+                Align::Center,
+            )
+        }
+        for r in &rows {
+            let at = self.at.entry(r.id.clone()).or_insert(r.from.unwrap_or(r.y));
+            *at += (r.y - *at) * ease;
+            if (r.y - *at).abs() < 0.3 {
+                *at = r.y
+            }
+            let ry = snap(y + *at - pos + h / 2.);
+            if ry < y - 90. || ry > y + h + 20. {
+                continue;
+            }
+            let far = ((ry + r.h / 2. - y - h / 2.).abs() / (h / 2.)).min(1.);
+            let deep = r.deep.min(3) as f32 * 14.;
+            let on = self.ui.over(x, ry.max(y), w, r.h.min(y + h - ry)) && !dragging && self.ui.y >= y;
+            let hot = on && calm;
+            let click = on && self.ui.click(x, ry, w, r.h);
+            if on && self.ui.rclick {
+                self.ctx = Some((
+                    match &r.what {
+                        What::Pack(n, ..) => make::Ctx::Pack(n.clone()),
+                        What::Song(i) => make::Ctx::Song(*i),
+                        What::Chart(i, j) => make::Ctx::Chart(*i, *j),
+                    },
+                    self.ui.x,
+                    self.ui.y,
+                ));
+                self.sure = None
+            }
+            let st = self.st();
+            match &r.what {
+                What::Pack(name, n, open) => {
+                    let rx = snap(x + deep - 82. - far * far * 14.);
+                    let rr = rx + w;
+                    p.round(
+                        rx - 10.,
+                        ry,
+                        w + 10.,
+                        r.h,
+                        6.,
+                        if hot {
+                            grey(31)
+                        } else if *open {
+                            grey(16)
+                        } else {
+                            BLACK
+                        },
+                    );
+                    p.outline(rx - 10., ry, w + 10., r.h, 6., 1., grey(74));
+                    let cx = rx + 114.;
+                    draw_icon(
+                        p,
+                        if *open { Icon::Down } else { Icon::Right },
+                        cx,
+                        ry + 28.,
+                        soft,
+                        false,
+                    );
+                    p.text_in(tail(name), cx + 18., ry + 28., rr - cx - 160., 18., true, WHITE);
+                    p.text(&n.to_string(), rr - 14., ry + 28., 16., false, soft, Align::Right);
+                    let pin = st.set.pin.contains(&format!("pack:{name}"));
+                    let mut k = 0;
+                    if hot || *open || pin {
+                        if self.icon(p, rr - 92., ry + 6., 40., 44., Icon::Pin, pin, false) && click {
+                            k = 2
+                        }
+                        if (hot || *open)
+                            && self.icon(p, rr - 130., ry + 6., 40., 44., Icon::Pencil, false, false)
+                            && click
+                        {
+                            k = 3
+                        }
+                    }
+                    if click {
+                        act = Some((r.what.clone(), k))
+                    }
+                }
+                What::Song(i) => {
+                    let s = &st.songs[*i];
+                    let me = *i == self.song;
+                    let rx = snap(x + if me { -36. } else { -52. } + deep - 14. - far * far * 34.);
+                    let rr = rx + w;
+                    p.round(rx - 10., ry, w + 10., r.h, 6., if hot { grey(50) } else { grey(38) });
+                    let (star, pin) = (st.set.star.contains(&s.id), st.set.pin.contains(&s.id));
+                    let len = clock(s.length / st.set.rate);
+                    p.text_in(&s.title, rx + 108., ry + 25., w - 108. - 160., 21., true, WHITE);
+                    p.text_in(
+                        if s.artist.is_empty() { "Your song" } else { &s.artist },
+                        rx + 108.,
+                        ry + 48.,
+                        w - 108. - 160.,
+                        14.,
+                        false,
+                        soft,
+                    );
+                    p.text(&len, rr - 14., ry + 34., 15., false, soft, Align::Right);
+                    let mut k = 0;
+                    let show = hot || me;
+                    if (show || pin) && self.icon(p, rr - 96., ry + 12., 40., 44., Icon::Pin, pin, false) && click {
+                        k = 2
+                    }
+                    if (show || star) && self.icon(p, rr - 132., ry + 12., 40., 44., Icon::Star, star, false) && click {
+                        k = 1
+                    }
+                    if click {
+                        act = Some((r.what.clone(), k))
+                    }
+                }
+                What::Chart(i, j) => {
+                    let s = &st.songs[*i];
+                    let c = &s.charts[*j];
+                    let on = *i == self.song && *j == pick;
+                    let rx = snap(x + if on { -16. } else { -68. } - far * far * 34.);
+                    let rr = rx + w;
+                    let col = if on { BLACK } else { WHITE };
+                    p.round(
+                        rx - 10.,
+                        ry,
+                        w + 10.,
+                        r.h,
+                        6.,
+                        if on {
+                            WHITE
+                        } else {
+                            if hot {
+                                grey(42)
+                            } else {
+                                grey(26)
+                            }
+                        },
+                    );
+                    p.text(
+                        &format!("{}K", c.keys),
+                        rx + 108.,
+                        ry + 24.,
+                        16.,
+                        true,
+                        col,
+                        Align::Left,
+                    );
+                    p.text_in(&c.name, rx + 150., ry + 24., w - 330., 16., false, col);
+                    p.text(
+                        &format!("{:.1}", c.nps() * st.set.rate),
+                        rr - 24.,
+                        ry + 24.,
+                        16.,
+                        false,
+                        col,
+                        Align::Right,
+                    );
+                    let b = st.best(s, *j, st.set.mods);
+                    if b > 0. {
+                        p.text(&format!("{b:.2}%"), rr - 78., ry + 24., 16., false, col, Align::Right)
+                    }
+                    if click {
+                        act = Some((r.what.clone(), 0))
+                    }
+                }
+            }
+        }
+        p.unclip();
+        if dragging {
+            return;
+        }
+        match act {
+            Some((What::Pack(n, ..), 0)) => self.toggle(&n),
+            Some((What::Pack(n, ..), 2)) => self.mark(false, format!("pack:{n}")),
+            Some((What::Pack(n, ..), _)) => {
+                self.popup = Popup::Folder;
+                self.box_text = tail(&n).into();
+                self.box_in = up(&n);
+                self.box_of = Some(n);
+                self.sure = None
+            }
+            Some((What::Song(i), k @ 1..=2)) => {
+                let id = self.st().songs[i].id.clone();
+                self.mark(k == 1, id)
+            }
+            Some((What::Song(i), _)) => {
+                if i != self.song {
+                    let a = self.alike(i);
+                    self.select(i, a)
+                } else {
+                    self.centre()
+                }
+            }
+            Some((What::Chart(i, j), _)) => {
+                if i == self.song && j == pick {
+                    self.begin(false)
+                } else {
+                    self.select(i, j)
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn info(&mut self, p: &mut Pen, x0: f32, y0: f32, w0: f32, h0: f32) {
+        let soft = if self.back.is_some() && self.cfg().back_menu > 0 {
+            grey(214)
+        } else {
+            SOFT
+        };
+        let (x, w) = (x0 + 32., w0 - 56.);
+        let set = self.cfg().clone();
+        let st = self.st();
+        let s = st.songs[self.song].clone();
+        let c = &s.charts[set.pick];
+        let bottom = y0 + h0 - 24.;
+        let mut y = y0 + 28.;
+        p.clip(x0, y0, w0, h0);
+        if self.glass < 1. {
+            p.rect(x0, y0, w0, h0, alpha(BLACK, (1. - self.glass) / 0.3 * 0.55))
+        } else if let Some(b) = self.back.filter(|_| set.back_menu > 0) {
+            // the picture fills the box behind the title, dark on the left where the text is, and melts into the black below
+            let seen = (self.art_at.elapsed().as_secs_f32() * 6.).min(1.);
+            let ts = (w0 * 0.055).clamp(28., 52.);
+            let bh = 28. + ts + 46. + if h0 < 640. { 70. } else { 130. } + 54.;
+            b.cover_at(p, x0, y0, w0, bh, set.back_menu as f32 / 100. * seen, 0.4);
+            let (n, under) = (((w0 * p.zoom / 2.).round() as i32).clamp(64, 700), BLACK);
+            for i in 0..n {
+                let t = i as f32 / n as f32;
+                let a = 0.82 * (1. - t / 0.75).max(0.).powf(1.2);
+                if a > 0. {
+                    p.rect(x0 + w0 * t, y0, w0 / n as f32, bh, alpha(under, a))
+                }
+            }
+            let fh = 40.;
+            for i in 0..40 {
+                p.rect(x0, y0 + bh - fh + i as f32, w0, 1., alpha(under, (i + 1) as f32 / 40.))
+            }
+            p.rect(x0, y0 + bh - 1., w0, 3., under);
+        }
+        let seen = (self.art_at.elapsed().as_secs_f32() * 6.).min(1.);
+        let ts = (w0 * 0.055).clamp(28., 52.);
+        p.text_in(&s.title, x, y + ts * 0.5, w, ts, true, WHITE);
+        y += ts + 8.;
+        let len = self.pcm.as_ref().map_or(s.length, |a| a.seconds());
+        p.text_in(
+            &format!(
+                "{}{} BPM, {}",
+                if s.artist.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}, ", s.artist)
+                },
+                (s.main_bpm(c) * set.rate * 10.).round() / 10.,
+                clock(len / set.rate)
+            ),
+            x,
+            y + 8.,
+            w,
+            16.,
+            false,
+            soft,
+        );
+        y += 38.;
+        let n = format!("{:.1}", c.nps() * set.rate);
+        p.text(&n, x, y + 28., 58., true, WHITE, Align::Left);
+        let nw = p.text_width(&n, 58., true);
+        if let Some(c) = self.card.filter(|_| set.back_menu > 0) {
+            let room = w - (nw + 150.) - 12.;
+            let cw = room.min(300.).min(104. * c.w / c.h);
+            let ch = cw * c.h / c.w;
+            if cw > 90. {
+                let (cx, cy) = (x + w - cw, y);
+                p.fade = seen;
+                p.rect(cx - 1., cy - 1., cw + 2., ch + 2., grey(90));
+                p.rect(cx, cy, cw, ch, BLACK);
+                c.cover(p, cx, cy, cw, ch, 1.);
+                p.fade = 1.
+            }
+        }
+        p.text(
+            "notes per second",
+            x + nw + 10.,
+            y + 42.,
+            16.,
+            false,
+            WHITE,
+            Align::Left,
+        );
+        let holds = c.notes.iter().filter(|n| n.end > 0.).count();
+        let mut chords = 0;
+        let mut i = 0;
+        while i < c.notes.len() {
+            let mut j = i;
+            while j < c.notes.len() && c.notes[j].t == c.notes[i].t {
+                j += 1
+            }
+            if j - i > 1 {
+                chords += 1
+            }
+            i = j
+        }
+        let tight = h0 < 640.;
+        let (sx, sy) = if tight {
+            (x + nw + 160., y + 12.)
+        } else {
+            y += 72.;
+            (x, y + 8.)
+        };
+        let mut q = sx;
+        let hard = self.hard(&s, set.pick, set.rate);
+        for (t, v) in [
+            ("Notes", c.notes.len().to_string()),
+            ("Holds", holds.to_string()),
+            ("Chords", chords.to_string()),
+            hard,
+        ] {
+            p.text(t, q, sy, 14., false, soft, Align::Left);
+            p.text(&v, q, sy + 24., 21., false, WHITE, Align::Left);
+            q += p.text_width(&v, 21., false).max(p.text_width(t, 14., false)) + 20.
+        }
+        y += if tight { 70. } else { 58. };
+        if self.ui.button(p, x, y, 48., 44., "-", false) {
+            self.rate(-0.05)
+        }
+        p.text(
+            &format!("{:.2}x", set.rate),
+            x + 92.,
+            y + 22.,
+            22.,
+            true,
+            WHITE,
+            Align::Center,
+        );
+        if self.ui.button(p, x + 136., y, 48., 44., "+", false) {
+            self.rate(0.05)
+        }
+        let mut q = x + 194.;
+        if set.rate != 1. {
+            let (hit, bw) = self.ui.chip(p, q, y, 44., "Normal speed", false);
+            if hit {
+                self.rate(1. - set.rate)
+            }
+            q += bw + 10.
+        }
+        let m = set.mods.names();
+        if !m.is_empty() {
+            let bw = p.text_width(&m, 16., true) + 32.;
+            if q + bw < x + w && self.ui.button(p, q, y, bw, 44., &m, true) {
+                self.popup = Popup::Mods
+            }
+        }
+        y += 64.;
+        let ready = self.pcm.is_some();
+        let name = if self.play_next.is_some() {
+            "Getting ready".to_string()
+        } else if ready {
+            "Play".to_string()
+        } else {
+            self.loading.clone()
+        };
+        if self.ui.button(p, x, y, w - 114., 54., &name, ready) && ready {
+            self.begin(false)
+        }
+        if self.ui.button(p, x + w - 104., y, 104., 54., "Autoplay", false) && ready {
+            self.begin(true)
+        }
+        y += 64.;
+        let (hit, bw) = self.ui.chip(p, x, y, 44., "Edit chart", false);
+        if hit && ready {
+            let c = set.pick;
+            self.compose(c);
+            p.unclip();
+            return;
+        }
+        let (hit, ew) = self.ui.chip(p, x + bw + 8., y, 44., "More", false);
+        if hit {
+            self.popup = Popup::More;
+            self.sure = None
+        }
+        let bw = bw + ew + 8.;
+        let b = self.st().best(&s, set.pick, set.mods);
+        let line = if !self.say.is_empty() {
+            self.say.clone()
+        } else if b > 0. {
+            format!("Best {b:.2}% {}", grade(b))
+        } else if set.mods != Mods::default() {
+            "Not played with these mods yet".into()
+        } else {
+            "Not played yet".into()
+        };
+        p.text_in(&line, x + bw + 16., y + 22., w - bw - 16., 16., false, soft);
+        y += 62.;
+        // the timeline: how busy the chart is, with the minutes on top. Click to jump there.
+        let th = if h0 < 560. { 52. } else { 92. };
+        let ty = bottom - th;
+        let bars = (len / 2.).ceil().max(1.) as usize;
+        let mut a = vec![0u32; bars + 1];
+        for n in &c.notes {
+            let i = (n.t / 2.).max(0.) as usize;
+            if i < a.len() {
+                a[i] += 1
+            }
+        }
+        p.rect(x, ty, w, th, BLACK);
+        let bw = w / bars as f32;
+        let top = a.iter().take(bars).copied().max().unwrap_or(0);
+        let full = (top as f32 * 1.25).max(32.);
+        let on = (!c.notes.is_empty() && (self.scrub.is_some() || self.ui.over(x, ty - 28., w, th + 28.)))
+            .then(|| (((self.ui.x - x) / bw).max(0.) as usize).min(bars - 1));
+        for (i, v) in a.iter().take(bars).enumerate() {
+            let bh = *v as f32 / full * th;
+            if on == Some(i) {
+                p.rect(x + i as f32 * bw, ty, bw.max(2.), th, grey(60))
+            }
+            if *v > 0 {
+                p.rect(
+                    x + i as f32 * bw,
+                    bottom - bh,
+                    (bw - 1.).max(1.),
+                    bh,
+                    if on == Some(i) { WHITE } else { SOFT },
+                )
+            }
+        }
+        let total = len / set.rate;
+        let step = [30., 60., 120., 300., 600.]
+            .into_iter()
+            .find(|s| total / s <= (w as f64 / 74.))
+            .unwrap_or(1200.);
+        let mut t = 0.;
+        while t == 0. || (total - t) / total * w as f64 > 52. {
+            let xx = x + (t / total) as f32 * w;
+            p.rect(xx, ty - 5., 1., 5., grey(110));
+            p.text(
+                &clock(t),
+                xx + if t == 0. { 0. } else { 0. },
+                ty - 14.,
+                12.5,
+                false,
+                soft,
+                if t == 0. { Align::Left } else { Align::Center },
+            );
+            t += step
+        }
+        p.text(&clock(total), x + w, ty - 14., 12.5, false, soft, Align::Right);
+        // left click jumps to a spot, hold the right button and drag to move through the song
+        let (ux, hold) = (self.ui.x, self.ui.rheld);
+        let spot = |ux: f32| (((ux - x) / w).clamp(0., 1.) as f64 * len).min(len - 1.).max(0.);
+        if self.ui.over(x - 12., ty - 28., w + 24., th + 44.) {
+            self.ui.hand = true;
+            if self.ui.rclick && self.pcm.is_some() {
+                self.scrub = Some((-1., Instant::now()))
+            } else if self.ui.pressed && self.pcm.is_some() {
+                let t = spot(ux);
+                self.scrub = Some((t, Instant::now()));
+                self.music(Some(t));
+                self.scrub = None
+            }
+        }
+        if let Some((was, when)) = self.scrub {
+            let t = spot(ux);
+            if !hold {
+                if (t - was).abs() > 0.01 {
+                    self.music(Some(t))
+                }
+                self.scrub = None
+            } else if (t - was).abs() > 0.01 && (was < 0. || when.elapsed() > Duration::from_millis(70)) {
+                self.music(Some(t));
+                self.scrub = Some((t, Instant::now()))
+            }
+        }
+        let line = if self.scrub.is_some() {
+            Some(spot(ux))
+        } else {
+            self.music_at()
+        };
+        if let Some(t) = line {
+            let q = (t / len.max(1.)).clamp(0., 1.) as f32;
+            p.rect(x + q * w - 1., ty, 2., th, WHITE);
+            if self.scrub.is_none() && self.pcm.as_ref().map_or(false, |a| t > a.seconds() + 0.2) {
+                self.music(None)
+            }
+        }
+        // the space in between: your runs, with the preview on top when Space is pressed
+        let (dy, dh) = (y, ty - 34. - y);
+        if dh > 120. {
+            if !self.preview {
+                self.runs(p, &s, x, dy, w, dh)
+            }
+            if self.preview {
+                self.draw_preview(p, x, dy, w, dh)
+            }
+        }
+        // the notes per second of the column you point at
+        if let Some(i) = on {
+            let t = format!("{:.1} notes per second", a[i] as f64 / 2. * set.rate);
+            let when = clock(i as f64 * 2. / set.rate);
+            let (tw, cw) = (p.text_width(&t, 15., true), p.text_width(&when, 14., false));
+            let bw2 = tw + cw + 34.;
+            let bx = (x + (i as f32 + 0.5) * bw - bw2 / 2.).clamp(x, (x + w - bw2).max(x));
+            let by = ty - 42.;
+            p.round(bx, by, bw2, 32., 6., MID);
+            p.outline(bx, by, bw2, 32., 6., 1., grey(120));
+            p.text(&t, bx + 12., by + 16., 15., true, WHITE, Align::Left);
+            p.text(&when, bx + bw2 - 12., by + 16., 14., false, soft, Align::Right)
+        }
+        p.unclip();
+    }
+
+    fn runs(&mut self, p: &mut Pen, s: &crate::chart::Song, x: f32, y: f32, w: f32, h: f32) {
+        let soft = if self.back.is_some() && self.cfg().back_menu > 0 {
+            grey(214)
+        } else {
+            SOFT
+        };
+        let set = self.cfg().clone();
+        let was = self.ui.off;
+        self.ui.off |= self.preview;
+        for (i, t) in ["Last run", "Best run"].iter().enumerate() {
+            if self
+                .ui
+                .button(p, x + i as f32 * 106., y, 100., 40., t, set.best_tab == (i == 1))
+            {
+                self.set().best_tab = i == 1;
+                self.save()
+            }
+        }
+        self.ui.off = was;
+        let k = Store::key(s, set.pick);
+        let id = if set.best_tab {
+            k + &set.mods.tag() + "|best"
+        } else {
+            k + "|last"
+        };
+        let b = self.st().best(s, set.pick, set.mods);
+        let r = self.store.as_mut().unwrap().run(&id).cloned();
+        let Some(r) = r else {
+            let t = if b == 0. {
+                "Play this chart and your run shows up here.".to_string()
+            } else if set.best_tab {
+                format!(
+                    "Your best is {b:.2}% {}, but its details were never saved. Beat it and they show up here.",
+                    grade(b)
+                )
+            } else {
+                "Your next run shows up here.".into()
+            };
+            p.text_in(&t, x, y + 66., w, 16., false, soft);
+            return;
+        };
+        let m = r.mods.names();
+        p.text_in(
+            &format!(
+                "{}, {:.2}x, judge {}{}{}",
+                when(r.at),
+                r.rate,
+                r.judge,
+                if r.rel { ", timed releases" } else { "" },
+                if m.is_empty() { m } else { format!(", {m}") }
+            ),
+            x + 226.,
+            y + 20.,
+            w - 226.,
+            15.5,
+            false,
+            soft,
+        );
+        let (yy, hh) = (y + 56., (h - 56.).min(430.));
+        if hh < 70. {
+            return;
+        }
+        let wide = w > 560.;
+        let half = if wide { w * 0.42 - 16. } else { w };
+        score(p, &r, x, yy, "");
+        if hh > 250. {
+            field::counts(p, &r.counts, x, yy + 96., half, 25.)
+        }
+        if wide {
+            let px = x + half + 32.;
+            field::plot(p, &r, px, yy, w - half - 32., hh - 26.);
+            p.text(&average(&r), px, yy + hh - 10., 14., false, soft, Align::Left)
+        }
+    }
+
+    fn draw_preview(&mut self, p: &mut Pen, x: f32, y: f32, w: f32, h: f32) {
+        let set = self.cfg().clone();
+        let now = self.music_at().unwrap_or(0.) - set.offset / 1000.;
+        let fresh = self.mini.as_ref().map_or(true, |m| {
+            m.1 != self.song
+                || m.2 != set.pick
+                || m.3 != set.rate
+                || m.4 != set.mods
+                || now < m.0.now - 0.1
+                || now > m.0.now + 1.
+        });
+        if fresh {
+            let s = &self.st().songs[self.song];
+            let extra = if set.mods.sv || set.mods.mines {
+                self.st().extras(s, &s.charts[set.pick])
+            } else {
+                Extras::default()
+            };
+            let mut r = Run::new(
+                s,
+                &s.charts[set.pick],
+                true,
+                set.rate,
+                4,
+                false,
+                set.mods,
+                self.seed,
+                &extra,
+            );
+            r.skip_to(now);
+            self.mini = Some((r, self.song, set.pick, set.rate, set.mods))
+        }
+        let m = &mut self.mini.as_mut().unwrap().0;
+        m.update(now);
+        let sh = p.height();
+        let z = h / sh;
+        let k = m.lanes.len() as f32;
+        let look = Look {
+            x: 0.5,
+            ..set.look.clone()
+        };
+        let skin = self.ready.as_ref().map(|x| &*x.0);
+        let vw = if look.skinned {
+            (look.lane * sh / 480. * (k + 0.8)).min(w / z)
+        } else {
+            (look.lane * (k + 0.4)).min(w / z)
+        };
+        let px = x + (w - vw * z) / 2.;
+        p.clip(px, y, vw * z, h);
+        p.place(px, y, z);
+        field::draw(
+            p,
+            &field::Frame {
+                run: m,
+                look: &look,
+                skin,
+                even: set.even,
+                fit: set.fit,
+                speed: set.speed,
+                mine: set.mine,
+                hitboxes: false,
+                art: self.art,
+                keys: None,
+                mini: true,
+                edit: false,
+                boxes: None,
+            },
+            vw,
+            sh,
+        );
+        p.unplace();
+        p.unclip()
+    }
+
+    fn popup_box(&mut self, p: &mut Pen, w: f32, h: f32) -> (f32, f32, f32, f32) {
+        let (sw, sh) = (p.width(), p.height());
+        p.rect(0., 0., sw, sh, alpha(BLACK, 0.78));
+        let (w, h) = (w.min(sw - 24.), h.min(sh - 32.));
+        let (x, y) = (((sw - w) / 2.).round(), ((sh - h) / 2.).round());
+        p.round(x, y, w, h, 12., PANEL);
+        if self.ui.released && !self.ui.over(x, y, w, h) && self.ui.drag.is_none() && self.ui.click(0., 0., sw, sh) {
+            self.close()
+        }
+        (x, y, w, h)
+    }
+
+    /// Which songs to show, right under the search. The list behind it changes while you pick.
+    fn filters(&mut self, p: &mut Pen) {
+        let lw = (p.width() * 0.524).round();
+        let (x, y, w, h) = (12., 112., lw - 24., 254.);
+        p.blur_rect(x - 12., y - 4., w + 24., h + 24., 18., alpha(BLACK, 0.8));
+        p.round(x, y, w, h, 8., PANEL);
+        p.outline(x, y, w, h, 8., 1.5, grey(90));
+        if self.ui.released && !self.ui.over(x, y, w, h) && self.ui.click(0., 0., p.width(), p.height()) {
+            return self.close();
+        }
+        let mut f = self.filter;
+        let (ix, iw) = (x + 100., w - 116.);
+        let row = |p: &mut Pen, n: usize, t: &str| -> f32 {
+            let ry = y + 16. + n as f32 * 52.;
+            p.text(t, x + 18., ry + 20., 16., false, SOFT, Align::Left);
+            ry
+        };
+        let ry = row(p, 0, "Show");
+        if let Some(n) = self
+            .ui
+            .pick(p, ix, ry, iw, &["All", "Played", "Never played"], f.played as usize)
+        {
+            f.played = n as u8
+        }
+        let ry = row(p, 1, "From");
+        let l = [(1, "osu!"), (2, "Etterna"), (3, "Quaver"), (0, "Yours")];
+        let bw = (iw - 18.) / 4.;
+        for (i, (b, t)) in l.iter().enumerate() {
+            if self
+                .ui
+                .button(p, ix + i as f32 * (bw + 6.), ry, bw, 40., t, f.games >> b & 1 == 1)
+            {
+                f.games ^= 1 << b
+            }
+        }
+        let mut keys: Vec<usize> = self
+            .st()
+            .songs
+            .iter()
+            .flat_map(|s| s.charts.iter().map(|c| c.keys))
+            .collect();
+        keys.sort();
+        keys.dedup();
+        let ry = row(p, 2, "Keys");
+        let bw = ((iw + 6.) / keys.len().max(4) as f32 - 6.).max(30.);
+        for (i, k) in keys.iter().enumerate() {
+            if self.ui.button(
+                p,
+                ix + i as f32 * (bw + 6.),
+                ry,
+                bw,
+                40.,
+                &format!("{k}K"),
+                f.keys >> k & 1 == 1,
+            ) {
+                f.keys ^= 1 << k
+            }
+        }
+        let ry = y + h - 60.;
+        let n = self.shown.len();
+        p.text(
+            &format!("{n} song{}", if n == 1 { "" } else { "s" }),
+            x + 18.,
+            ry + 22.,
+            16.,
+            true,
+            WHITE,
+            Align::Left,
+        );
+        if self.ui.button(p, x + w - 116., ry, 100., 44., "Done", true) {
+            self.close()
+        }
+        if f != Filter::default() && self.ui.button(p, x + w - 242., ry, 120., 44., "Show all", false) {
+            f = Filter::default()
+        }
+        if f != self.filter {
+            self.filter = f;
+            self.shut.clear();
+            self.layout();
+            self.centre()
+        }
+    }
+
+    /// The difficulty number of a chart: osu! stars, or Etterna's scale for 4K.
+    fn hard(&mut self, s: &Song, c: usize, rate: f64) -> (&'static str, String) {
+        let l = &s.charts[c];
+        let ett = self.cfg().etterna && l.keys == 4;
+        let k = format!("{ett} {rate:.2} {} {}", l.notes.len(), Store::key(s, c));
+        let v = *self.hard.entry(k).or_insert_with(|| {
+            if ett {
+                msd::msd(&l.notes, rate)[0] as f64
+            } else {
+                rating::stars(&l.notes, l.keys, rate)
+            }
+        });
+        if ett {
+            ("Etterna", format!("{v:.1}"))
+        } else {
+            ("Stars", format!("{v:.2}"))
+        }
+    }
+
+    fn mods(&mut self, p: &mut Pen) {
+        let (x, y, w, h) = self.popup_box(p, 760., 524.);
+        p.text("Mods", x + 28., y + 38., 28., true, WHITE, Align::Left);
+        self.mod_rows(p, x + 28., y + 70., w - 56.);
+        if self
+            .ui
+            .button(p, x + 28., y + h - 72., w - 56. - 150., 48., "Done", true)
+        {
+            self.close()
+        }
+        if self
+            .ui
+            .button(p, x + w - 28. - 140., y + h - 72., 140., 48., "Turn all off", false)
+        {
+            self.set().mods = Mods::default();
+            self.mini = None;
+            self.save()
+        }
+    }
+
+    fn mod_rows(&mut self, p: &mut Pen, x: f32, y: f32, w: f32) -> f32 {
+        let cw = (w - 36.) / 2.;
+        let m = self.cfg().mods;
+        for (i, (k, n, hint)) in MODS.iter().enumerate() {
+            if self.ui.toggle(
+                p,
+                x + (i % 2) as f32 * (cw + 36.),
+                y + (i / 2) as f32 * 54.,
+                cw,
+                n,
+                hint,
+                m.get(k),
+            ) {
+                self.set().mods.set(k, !m.get(k));
+                self.mini = None;
+                self.save()
+            }
+        }
+        let t = if m.cover > 0 {
+            format!("{}%", m.cover)
+        } else {
+            "off".into()
+        };
+        if let Some(v) = self
+            .ui
+            .slider(p, 90, x, y + 326., cw, "Lane cover", &t, m.cover as f64, (0., 80., 5.))
+        {
+            self.set().mods.cover = v as u8;
+            self.mini = None
+        }
+        384.
+    }
+
+    fn folders(&mut self, p: &mut Pen) {
+        let moving = self.popup == Popup::Move;
+        let editing = self.box_of.is_some() && !moving;
+        let (x, y, w, h) = self.popup_box(p, 520., 560.);
+        p.text(
+            if moving {
+                "Move song"
+            } else if editing {
+                "Edit folder"
+            } else {
+                "New folder"
+            },
+            x + 28.,
+            y + 38.,
+            28.,
+            true,
+            WHITE,
+            Align::Left,
+        );
+        let mut yy = y + 72.;
+        let iw = w - 56.;
+        if !moving {
+            p.text("Name", x + 28., yy, 15., false, SOFT, Align::Left);
+            p.round(x + 28., yy + 14., iw, 46., 6., BLACK);
+            p.outline(x + 28., yy + 14., iw, 46., 6., 2., WHITE);
+            let t = self.box_text.clone();
+            p.clip(x + 34., yy + 14., iw - 12., 46.);
+            let tw = p.text_width(&t, 17., false);
+            let tx = x + 42. - (tw - iw + 40.).max(0.);
+            p.text(&t, tx, yy + 37., 17., false, WHITE, Align::Left);
+            if self.frame / 60 % 2 == 0 {
+                p.rect(tx + tw + 1., yy + 26., 2., 22., WHITE)
+            }
+            p.unclip();
+            yy += 82.
+        }
+        p.text(
+            if moving { "Put it in" } else { "Inside" },
+            x + 28.,
+            yy,
+            15.,
+            false,
+            SOFT,
+            Align::Left,
+        );
+        yy += 14.;
+        let foot = if editing { 124. } else { 72. };
+        let lh = y + h - foot - yy - 10.;
+        let mut l = vec![String::new()];
+        let not = self.box_of.clone().filter(|_| editing);
+        l.extend(
+            self.st()
+                .all_folders()
+                .into_iter()
+                .filter(|f| not.as_ref().map_or(true, |n| !inside(f, n))),
+        );
+        let full = l.len() as f32 * 42.;
+        if self.ui.over(x, yy, w, lh) {
+            self.scroll = (self.scroll - self.ui.wheel).clamp(0., (full - lh).max(0.))
+        }
+        p.clip(x + 28., yy, iw, lh);
+        for (i, f) in l.iter().enumerate() {
+            let ry = yy + i as f32 * 42. - self.scroll;
+            if ry + 42. < yy || ry > yy + lh {
+                continue;
+            }
+            let on = self.box_in == *f;
+            let hot = self.ui.over(x + 28., ry.max(yy), iw, 38.);
+            p.round(
+                x + 28.,
+                ry,
+                iw,
+                38.,
+                6.,
+                if on {
+                    WHITE
+                } else if hot {
+                    LINE
+                } else {
+                    MID
+                },
+            );
+            let t = if f.is_empty() {
+                "No folder".into()
+            } else {
+                f.replace('/', " > ")
+            };
+            p.text_in(&t, x + 42., ry + 19., iw - 28., 16., on, if on { BLACK } else { WHITE });
+            if self.ui.click(x + 28., ry.max(yy), iw, 38.) {
+                self.box_in = f.clone()
+            }
+        }
+        p.unclip();
+        let by = y + h - foot;
+        if self.ui.button(
+            p,
+            x + 28.,
+            by,
+            iw - 110.,
+            48.,
+            if moving {
+                "Move"
+            } else if editing {
+                "Save"
+            } else {
+                "Create"
+            },
+            true,
+        ) {
+            if moving {
+                let id = self.st().songs[self.song].id.clone();
+                let f = self.box_in.clone();
+                self.set().home.insert(id, f);
+                self.open_to(self.song);
+                self.close();
+                self.layout();
+                self.centre()
+            } else {
+                self.folder_done()
+            }
+            return;
+        }
+        if self.ui.button(p, x + w - 28. - 100., by, 100., 48., "Cancel", false) {
+            return self.close();
+        }
+        if editing
+            && self
+                .ui
+                .button(p, x + 28., by + 56., iw, 44., "Remove folder, keep songs", false)
+        {
+            let f = self.box_of.clone().unwrap();
+            self.move_path(&f, &up(&f));
+            self.close();
+            self.layout();
+            self.centre()
+        }
+    }
+
+    /// A page of text on top of the settings.
+    fn log_page(&mut self, p: &mut Pen) {
+        let Some((t, l)) = self.log.clone() else { return };
+        let (x, y, w, h) = self.popup_box(p, 780., 740.);
+        if self.popup == Popup::None {
+            self.popup = Popup::Settings;
+            self.log = None;
+            return;
+        }
+        p.text(&t, x + 28., y + 38., 28., true, WHITE, Align::Left);
+        if self.ui.button(p, x + w - 108., y + 16., 80., 44., "Back", false) {
+            self.log = None;
+            self.scroll_to = 0.;
+            self.scroll = 0.;
+            return;
+        }
+        let (top, view) = (y + 74., h - 90.);
+        self.scroll_to = (self.scroll_to - self.ui.wheel).clamp(0., (self.scroll_end - view).max(0.));
+        self.scroll += (self.scroll_to - self.scroll) * 0.2;
+        p.clip(x, top, w, view);
+        let start = top - (self.scroll * p.zoom).round() / p.zoom;
+        let mut yy = start;
+        for s in &l {
+            let (big, s) = match s.strip_prefix("## ") {
+                Some(s) => (true, s),
+                None => (false, s.as_str()),
+            };
+            if s.is_empty() {
+                yy += 8.;
+                continue;
+            }
+            if big {
+                yy += 8.
+            }
+            for q in p.wrap(s, w - 56., if big { 19. } else { 15. }, big) {
+                if yy > top - 30. && yy < top + view + 30. {
+                    p.text(
+                        &q,
+                        x + 28.,
+                        yy + 12.,
+                        if big { 19. } else { 15. },
+                        big,
+                        if big { WHITE } else { SOFT },
+                        Align::Left,
+                    )
+                }
+                yy += if big { 28. } else { 22. }
+            }
+        }
+        p.unclip();
+        self.scroll_end = yy - start + 20.
+    }
+
+    fn settings(&mut self, p: &mut Pen, dt: f32) {
+        if self.log.is_some() {
+            return self.log_page(p);
+        }
+        let (x, y, w, h) = self.popup_box(p, 780., 740.);
+        p.text("Settings", x + 28., y + 38., 28., true, WHITE, Align::Left);
+        if self.ui.button(p, x + w - 28. - 80., y + 16., 80., 44., "Close", false) {
+            return self.close();
+        }
+        let (top, view) = (y + 74., h - 90.);
+        if self.ui.over(x, top, w, view) && !self.list_over {
+            self.scroll_to -= self.ui.wheel
+        }
+        self.list_over = false;
+        let end = (self.scroll_end - view).max(0.);
+        self.scroll_to = self.scroll_to.clamp(0., end);
+        self.scroll += (self.scroll_to - self.scroll) * (1. - (-dt * 18.).exp());
+        if (self.scroll_to - self.scroll).abs() < 0.4 {
+            self.scroll = self.scroll_to
+        }
+        self.scroll = self.scroll.clamp(0., end);
+        p.clip(x, top, w, view);
+        let was = (self.ui.x, self.ui.y);
+        if self.ui.y < top || self.ui.y > top + view {
+            self.ui.y = -9999.
+        }
+        let (ix, iw) = (x + 28., w - 56.);
+        let cw = (iw - 36.) / 2.;
+        let x2 = ix + cw + 36.;
+        let mut yy = top - (self.scroll * p.zoom).round() / p.zoom;
+        let start = yy;
+        for (i, name) in [
+            "Gameplay",
+            "Look",
+            "Mods",
+            "Video",
+            "Sound",
+            "Keys",
+            "Import and backup",
+            "Dev tools",
+            "About",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let open = self.section == i;
+            if self.ui.click(ix, yy, iw, 54.) {
+                self.section = if open { 99 } else { i }
+            }
+            p.text(name, ix, yy + 27., 18., true, WHITE, Align::Left);
+            draw_icon(
+                p,
+                if open { Icon::Up } else { Icon::Down },
+                ix + iw - 12.,
+                yy + 27.,
+                SOFT,
+                false,
+            );
+            yy += 54.;
+            if open {
+                let s = self.cfg().clone();
+                let v = s.video.clone();
+                match i {
+                    0 => {
+                        if let Some(n) = self.ui.slider(
+                            p,
+                            1,
+                            ix,
+                            yy,
+                            cw,
+                            "Scroll speed",
+                            &format!("{:.0}", s.speed),
+                            s.speed,
+                            (10., 45., 1.),
+                        ) {
+                            self.set().speed = n
+                        }
+                        if let Some(n) = self.ui.slider(
+                            p,
+                            2,
+                            x2,
+                            yy,
+                            cw,
+                            "Song rate",
+                            &format!("{:.2}x", s.rate),
+                            s.rate,
+                            (0.5, 2., 0.05),
+                        ) {
+                            let d = n - s.rate;
+                            self.rate(d)
+                        }
+                        let t = format!(
+                            "{}{}",
+                            s.judge,
+                            if s.judge == 4 {
+                                " standard"
+                            } else if s.judge < 4 {
+                                " easier"
+                            } else {
+                                " stricter"
+                            }
+                        );
+                        if let Some(n) =
+                            self.ui
+                                .slider(p, 3, ix, yy + 62., cw, "Judge", &t, s.judge as f64, (1., 9., 1.))
+                        {
+                            self.set().judge = n as usize
+                        }
+                        if self.ui.toggle(
+                            p,
+                            x2,
+                            yy + 62.,
+                            cw,
+                            "Timed hold releases",
+                            "Letting go of a hold is judged too",
+                            s.rel,
+                        ) {
+                            self.set().rel = !s.rel
+                        }
+                        yy += 132.;
+                        p.text("Difficulty number", ix, yy, 16., false, WHITE, Align::Left);
+                        p.text(
+                            "Etterna is for 4K. Other key counts show stars.",
+                            ix + iw,
+                            yy,
+                            14.,
+                            false,
+                            SOFT,
+                            Align::Right,
+                        );
+                        if let Some(n) =
+                            self.ui
+                                .pick(p, ix, yy + 18., iw, &["osu! stars", "Etterna"], s.etterna as usize)
+                        {
+                            self.set().etterna = n == 1;
+                            self.save()
+                        }
+                        yy += 76.
+                    }
+                    1 => {
+                        p.text("Skin", ix, yy + 8., 16., false, WHITE, Align::Left);
+                        p.text(
+                            if self.skin_wait {
+                                "Loading"
+                            } else {
+                                "Saved per skin and key count"
+                            },
+                            ix + iw,
+                            yy + 8.,
+                            14.,
+                            false,
+                            SOFT,
+                            Align::Right,
+                        );
+                        yy += 26.;
+                        let n = self.st().skins.len() + 1;
+                        let lh = 48. + (n.div_ceil(2) as f32 * 44. - 6.).min(302.);
+                        if let Some(id) = self.skin_list(p, ix, yy, iw - 8., lh, 2, &s.skin, false, (x, x + w)) {
+                            if id != s.skin {
+                                self.set().skin = id;
+                                self.mini = None;
+                                self.save()
+                            }
+                        }
+                        yy += lh + 10.;
+                        if self.ui.button(p, ix, yy, cw, 42., "Create your own skin", false) {
+                            p.unclip();
+                            self.ui.x = was.0;
+                            self.ui.y = was.1;
+                            return self.open_forge();
+                        }
+                        if self.ui.button(p, x2, yy, cw, 42., "Export or delete skins", false) {
+                            p.unclip();
+                            self.ui.x = was.0;
+                            self.ui.y = was.1;
+                            return self.open_skins(None);
+                        }
+                        yy += 58.;
+                        let u = s.look.clone();
+                        if let Some(n) = self.ui.slider(
+                            p,
+                            4,
+                            ix,
+                            yy,
+                            cw,
+                            "Lane width",
+                            &format!("{:.0}", u.lane),
+                            u.lane as f64,
+                            (20., 160., 1.),
+                        ) {
+                            self.set().look.lane = n as f32
+                        }
+                        let size = if u.skinned { u.group("notes").s } else { u.note };
+                        if let Some(n) = self.ui.slider(
+                            p,
+                            5,
+                            x2,
+                            yy,
+                            cw,
+                            "Note size",
+                            &format!("{size:.0}%"),
+                            size as f64,
+                            if u.skinned { (20., 250., 1.) } else { (40., 100., 1.) },
+                        ) {
+                            let l = &mut self.set().look;
+                            if u.skinned {
+                                l.resize("notes", n as f32)
+                            } else {
+                                l.note = n as f32
+                            }
+                        }
+                        if let Some(n) = self.ui.slider(
+                            p,
+                            6,
+                            ix,
+                            yy + 62.,
+                            cw,
+                            "Hit line height",
+                            &format!("{:.0}%", u.line),
+                            u.line as f64,
+                            (0., 60., 1.),
+                        ) {
+                            self.set().look.line = n as f32
+                        }
+                        if self
+                            .ui
+                            .toggle(p, x2, yy + 62., cw, "Scroll up", "Notes come from the bottom", u.up)
+                        {
+                            edit::flip(&mut self.set().look);
+                            self.save()
+                        }
+                        yy += 124.;
+                        if let Some(n) = self.ui.slider(
+                            p,
+                            7,
+                            ix,
+                            yy,
+                            cw,
+                            "Background dim, menu",
+                            &if s.back_menu > 0 {
+                                format!("{}%", 100 - s.back_menu)
+                            } else {
+                                "100%, hidden".into()
+                            },
+                            100. - s.back_menu as f64,
+                            (0., 100., 5.),
+                        ) {
+                            self.set().back_menu = 100 - n as u32
+                        }
+                        if let Some(n) = self.ui.slider(
+                            p,
+                            8,
+                            x2,
+                            yy,
+                            cw,
+                            "Background dim, playing",
+                            &if s.back_play > 0 {
+                                format!("{}%", 100 - s.back_play)
+                            } else {
+                                "100%, hidden".into()
+                            },
+                            100. - s.back_play as f64,
+                            (0., 100., 5.),
+                        ) {
+                            self.set().back_play = 100 - n as u32
+                        }
+                        yy += 62.;
+                        if self.ui.toggle(
+                            p,
+                            ix,
+                            yy,
+                            cw,
+                            "Song picture across the whole menu",
+                            "Off keeps it behind the title",
+                            s.back_wide,
+                        ) {
+                            self.set().back_wide = !s.back_wide;
+                            self.save()
+                        }
+                        yy += 60.;
+                        if u.skinned {
+                            if self.ui.toggle(
+                                p,
+                                ix,
+                                yy,
+                                cw,
+                                "Same hold ends in every skin",
+                                "Off draws hold ends where the skin put them",
+                                s.even,
+                            ) {
+                                self.set().even = !s.even;
+                                self.save()
+                            }
+                            if self
+                                .ui
+                                .button(p, x2, yy + 2., cw, 42., "Back to the skin's own layout", false)
+                            {
+                                if let Some((id, k)) = self.skin_for.clone() {
+                                    if let Some(b) = self.st().skins.iter().find(|s| s.id == id).map(|s| s.look(k)) {
+                                        let slots = self.cfg().look.slots.clone();
+                                        self.set().reset_look(Look { slots, ..b });
+                                        self.save()
+                                    }
+                                }
+                            }
+                        } else if self
+                            .ui
+                            .button(p, ix, yy + 2., cw, 42., "Back to the normal layout", false)
+                        {
+                            self.set().reset_look(Look::default());
+                            self.save()
+                        }
+                        yy += 60.;
+                        if u.skinned {
+                            if self.ui.toggle(
+                                p,
+                                ix,
+                                yy,
+                                cw,
+                                "Line up notes and receptors",
+                                "Fixes skins where they do not match",
+                                s.fit,
+                            ) {
+                                self.set().fit = !s.fit;
+                                self.save()
+                            }
+                            yy += 60.
+                        }
+                    }
+                    2 => {
+                        yy += self.mod_rows(p, ix, yy, iw);
+                        p.text("Mine shape", ix, yy + 10., 16., false, WHITE, Align::Left);
+                        if let Some(n) = self.ui.pick(p, ix, yy + 26., iw, &MINES.map(|m| m.1), s.mine) {
+                            self.set().mine = n;
+                            self.save()
+                        }
+                        yy += 84.
+                    }
+                    3 => {
+                        p.text("Window", ix, yy + 10., 16., false, WHITE, Align::Left);
+                        let at = match v.screen {
+                            Screen::Windowed => 0,
+                            Screen::Borderless => 1,
+                            Screen::Fullscreen => 2,
+                        };
+                        if let Some(n) =
+                            self.ui
+                                .pick(p, ix, yy + 26., iw, &["Windowed", "Borderless", "Fullscreen"], at)
+                        {
+                            self.set().video.screen = [Screen::Windowed, Screen::Borderless, Screen::Fullscreen][n];
+                            self.screen = true
+                        }
+                        yy += 80.;
+                        if self.monitors.len() > 1 {
+                            p.text("Monitor", ix, yy + 10., 16., false, WHITE, Align::Left);
+                            let l = self.monitors.clone();
+                            let l: Vec<&str> = l.iter().map(|x| x.as_str()).collect();
+                            if let Some(n) = self.ui.pick(p, ix, yy + 26., iw, &l, v.monitor.min(l.len() - 1)) {
+                                self.set().video.monitor = n;
+                                self.set().video.mode.clear();
+                                self.screen = true
+                            }
+                            yy += 80.
+                        }
+                        if v.screen == Screen::Fullscreen && !self.modes.is_empty() {
+                            let n = self.modes.len();
+                            let at = self.modes.iter().position(|m| *m == v.mode).unwrap_or(0);
+                            p.text("Resolution", ix, yy + 10., 16., false, WHITE, Align::Left);
+                            let mut to = None;
+                            if self.ui.button(p, ix, yy + 26., 52., 40., "<", false) {
+                                to = Some((at + n - 1) % n)
+                            }
+                            p.text(
+                                &self.modes[at].clone(),
+                                ix + iw / 2.,
+                                yy + 46.,
+                                17.,
+                                true,
+                                WHITE,
+                                Align::Center,
+                            );
+                            if self.ui.button(p, ix + iw - 52., yy + 26., 52., 40., ">", false) {
+                                to = Some((at + 1) % n)
+                            }
+                            if let Some(i) = to {
+                                let m = self.modes[i].clone();
+                                self.set().video.mode = m;
+                                self.screen = true
+                            }
+                            yy += 80.
+                        }
+                        p.text("Frame rate", ix, yy + 10., 16., false, WHITE, Align::Left);
+                        let at = if v.sync == Sync::VSync {
+                            1
+                        } else if v.cap > 0 {
+                            2
+                        } else {
+                            0
+                        };
+                        if let Some(n) = self.ui.pick(p, ix, yy + 26., iw, &["Unlimited", "VSync", "Limit"], at) {
+                            let o = &mut self.set().video;
+                            o.sync = if n == 1 { Sync::VSync } else { Sync::Unlimited };
+                            o.cap = if n == 2 { 360 } else { 0 };
+                            self.resync = true
+                        }
+                        yy += 80.;
+                        if at == 2 {
+                            if let Some(n) = self.ui.slider(
+                                p,
+                                21,
+                                ix,
+                                yy,
+                                iw,
+                                "Limit while playing",
+                                &format!("{} fps", v.cap),
+                                v.cap as f64,
+                                (60., 1000., 10.),
+                            ) {
+                                self.set().video.cap = n as u32
+                            }
+                            yy += 62.
+                        }
+                        if let Some(n) = self.ui.slider(
+                            p,
+                            22,
+                            ix,
+                            yy,
+                            cw,
+                            "Limit in menus",
+                            &if v.menu_cap == 0 {
+                                "off".into()
+                            } else {
+                                format!("{} fps", v.menu_cap)
+                            },
+                            v.menu_cap as f64,
+                            (0., 500., 10.),
+                        ) {
+                            self.set().video.menu_cap = n as u32
+                        }
+                        let z = self.ui.drag == Some(23);
+                        if let Some(n) = self.ui.slider(
+                            p,
+                            23,
+                            x2,
+                            yy,
+                            cw,
+                            "Interface size",
+                            &format!("{}%", v.zoom),
+                            v.zoom as f64,
+                            (60., 200., 10.),
+                        ) {
+                            if !z || self.frame % 6 == 0 {
+                                self.set().video.zoom = n as u32
+                            }
+                        }
+                        yy += 62.;
+                        if self.ui.toggle(
+                            p,
+                            ix,
+                            yy,
+                            cw,
+                            "Show frame rate",
+                            "And sound delay and key timing, everywhere",
+                            v.fps,
+                        ) {
+                            self.set().video.fps = !v.fps
+                        }
+                        if cfg!(windows)
+                            && self.ui.toggle(
+                                p,
+                                x2,
+                                yy,
+                                cw,
+                                "Use Vulkan",
+                                if v.vulkan != self.info[1].eq_ignore_ascii_case("vulkan") {
+                                    "Restart Featherkey to switch"
+                                } else {
+                                    "Off uses DirectX 12. Try it if you see flicker"
+                                },
+                                v.vulkan,
+                            )
+                        {
+                            self.set().video.vulkan = !v.vulkan
+                        }
+                        yy += 60.;
+                        for t in [
+                            format!("Graphics card: {}", self.info[0]),
+                            format!("Drawing through: {}, {}", self.info[1], self.info[2]),
+                        ] {
+                            p.text_in(&t, ix, yy + 8., iw, 14., false, SOFT);
+                            yy += 22.
+                        }
+                        yy += 14.
+                    }
+                    4 => {
+                        if let Some(n) = self.ui.slider(
+                            p,
+                            31,
+                            ix,
+                            yy,
+                            cw,
+                            "Volume",
+                            &format!("{}%", s.vol),
+                            s.vol as f64,
+                            (0., 100., 1.),
+                        ) {
+                            self.set().vol = n as u32;
+                            self.audio.volume(n as f32 / 100.)
+                        }
+                        if let Some(n) = self.ui.slider(
+                            p,
+                            32,
+                            x2,
+                            yy,
+                            cw,
+                            "Offset",
+                            &format!("{:.0} ms", s.offset),
+                            s.offset,
+                            (-200., 200., 1.),
+                        ) {
+                            self.set().offset = n
+                        }
+                        if self.ui.toggle(
+                            p,
+                            ix,
+                            yy + 62.,
+                            cw,
+                            "Play songs in the menu",
+                            "Starts at the good part when you pick a song",
+                            s.menu_song,
+                        ) {
+                            self.set().menu_song = !s.menu_song;
+                            if s.menu_song {
+                                self.audio.stop()
+                            } else {
+                                self.music(None)
+                            }
+                        }
+                        if self.ui.toggle(
+                            p,
+                            x2,
+                            yy + 62.,
+                            cw,
+                            "Keep normal pitch",
+                            "Off: faster songs sound higher",
+                            s.keep_pitch,
+                        ) {
+                            let at = self.music_at();
+                            self.set().keep_pitch = !s.keep_pitch;
+                            self.save();
+                            if let Some(t) = at {
+                                self.music(Some(t))
+                            }
+                        }
+                        yy += 122.;
+                        let (d, b) = self.audio.delay();
+                        for t in [
+                            format!("Sound device: {}, {} Hz", self.audio.device, self.audio.rate),
+                            format!("Sound delay: {:.1} ms, in blocks of {b}", d * 1000.),
+                        ] {
+                            p.text_in(&t, ix, yy + 8., iw, 14., false, SOFT);
+                            yy += 22.
+                        }
+                        yy += 14.
+                    }
+                    5 => {
+                        p.text(
+                            "Click a key, then press the new one.",
+                            ix,
+                            yy + 8.,
+                            15.,
+                            false,
+                            SOFT,
+                            Align::Left,
+                        );
+                        yy += 30.;
+                        for (k, l) in &s.keys {
+                            p.text(&format!("{k}K"), ix, yy + 22., 17., true, WHITE, Align::Left);
+                            let bw = ((iw - 50.) - 6. * (*k as f32 - 1.)) / *k as f32;
+                            for (i, n) in l.iter().enumerate() {
+                                let wait = self.wait_key == Some((*k, i));
+                                if self.ui.button(
+                                    p,
+                                    ix + 50. + i as f32 * (bw + 6.),
+                                    yy,
+                                    bw,
+                                    44.,
+                                    &if wait { "...".into() } else { input::label(n) },
+                                    wait,
+                                ) {
+                                    self.wait_key = if wait { None } else { Some((*k, i)) }
+                                }
+                            }
+                            yy += 52.
+                        }
+                        yy += 12.
+                    }
+                    6 => {
+                        p.text_in(
+                            "Songs and skins from osu!, Quaver and Etterna, or a Featherkey backup.",
+                            ix,
+                            yy + 8.,
+                            iw,
+                            15.,
+                            false,
+                            SOFT,
+                        );
+                        if self.ui.button(p, ix, yy + 28., cw, 46., "Add files", true) {
+                            self.browse()
+                        }
+                        if self.ui.button(p, x2, yy + 28., cw, 46., "Add a folder", false) {
+                            self.browse_folder()
+                        }
+                        p.text_in(
+                            "Or drop them on this window. Takes .osz, .qp, .osk, .zip, .7z and folders.",
+                            ix,
+                            yy + 94.,
+                            iw,
+                            14.,
+                            false,
+                            SOFT,
+                        );
+                        yy += 126.;
+                        p.text("Save a backup", ix, yy + 8., 16., true, WHITE, Align::Left);
+                        yy += 24.;
+                        let q = (iw - 24.) / 4.;
+                        for (i, n) in ["Songs", "Skins", "Settings", "Scores"].iter().enumerate() {
+                            let v = &mut self.want;
+                            let v = [&mut v.songs, &mut v.skins, &mut v.settings, &mut v.scores];
+                            let on = *v[i];
+                            if self.ui.button(p, ix + i as f32 * (q + 8.), yy, q, 40., n, on) {
+                                *v.into_iter().nth(i).unwrap() = !on
+                            }
+                        }
+                        yy += 48.;
+                        if self.ui.button(p, ix, yy, iw, 46., "Save backup", true) {
+                            return {
+                                p.unclip();
+                                self.ui.x = was.0;
+                                self.ui.y = was.1;
+                                self.save_backup(None)
+                            };
+                        }
+                        yy += 62.
+                    }
+                    7 => {
+                        if self.ui.toggle(
+                            p,
+                            ix,
+                            yy,
+                            cw,
+                            "Show hit boxes",
+                            "Draws each note's real timing windows while you play",
+                            s.boxes,
+                        ) {
+                            self.set().boxes = !s.boxes;
+                            self.save()
+                        }
+                        if self.ui.toggle(
+                            p,
+                            x2,
+                            yy,
+                            cw,
+                            "Show frame rate",
+                            "And sound delay and key timing, everywhere",
+                            v.fps,
+                        ) {
+                            self.set().video.fps = !v.fps;
+                            self.save()
+                        }
+                        yy += 60.;
+                        let q = (iw - 16.) / 3.;
+                        if self.ui.button(p, ix, yy, q, 42., "Change log", false) {
+                            self.log = Some((
+                                "Change log".into(),
+                                include_str!("../CHANGES.md").lines().map(String::from).collect(),
+                            ));
+                            self.scroll_to = 0.;
+                            self.scroll = 0.
+                        }
+                        if self.ui.button(p, ix + q + 8., yy, q, 42., "Error log", false) {
+                            let t = std::fs::read_to_string(self.st().dir.join("crash.txt")).unwrap_or_default();
+                            self.log = Some((
+                                "Error log".into(),
+                                if t.trim().is_empty() {
+                                    vec!["Nothing has gone wrong yet.".into()]
+                                } else {
+                                    t.lines().map(String::from).collect()
+                                },
+                            ));
+                            self.scroll_to = 0.;
+                            self.scroll = 0.
+                        }
+                        if self
+                            .ui
+                            .button(p, ix + (q + 8.) * 2., yy, q, 42., "Open my files", false)
+                        {
+                            #[cfg(windows)]
+                            {
+                                let _ = std::process::Command::new("explorer").arg(&self.st().dir).spawn();
+                            }
+                        }
+                        yy += 60.
+                    }
+                    8 => {
+                        for t in [format!("Featherkey {}", env!("CARGO_PKG_VERSION")), format!("Your files: {}", self.st().dir.display()), "Written in Rust from the ground up.".into(), "Built-in song: Hyper Ultra Racing (AugustUltraAmbience) by cynicmusic, CC0. Chart by HXDgmd.".into(), "Font: Familjen Grotesk, SIL Open Font License.".into(), "Not made by or connected to osu!, Etterna or Quaver.".into()] { p.text_in(&t, ix, yy + 8., iw, 15., false, SOFT); yy += 24. }
+                        yy += 12.
+                    }
+                    _ => {}
+                }
+            }
+            p.rect(ix, yy, iw, 1., LINE);
+        }
+        p.unclip();
+        self.ui.x = was.0;
+        self.ui.y = was.1;
+        self.scroll_end = yy - start;
+    }
+
+    /// Test runs drive the app with a list of steps, like "wait 60; key KeyM; shot a.ppm".
+    fn script(&mut self) {
+        while let Some(l) = self.script.first().cloned() {
+            let mut w = l.split_whitespace();
+            match (w.next().unwrap_or(""), w.next().unwrap_or("")) {
+                ("wait", n) => {
+                    let n: u64 = n.parse().unwrap_or(1);
+                    if n > 0 {
+                        self.script[0] = format!("wait {}", n - 1);
+                        return;
+                    }
+                }
+                ("ready", _) => {
+                    if self.pcm.is_none() {
+                        return;
+                    }
+                }
+                ("key", k) => {
+                    let k = k.to_string();
+                    self.key(&k, false)
+                }
+                ("auto", _) => self.begin(true),
+                ("end", _) => {
+                    if let Some(r) = &mut self.run {
+                        r.auto = false
+                    }
+                    self.finish()
+                }
+                ("skin", n) => {
+                    let i: i32 = n.parse().unwrap_or(-1);
+                    let id = self.st().skins.get(i as usize).map_or(String::new(), |s| s.id.clone());
+                    println!("skin {id}");
+                    self.set().skin = id;
+                    self.skin_wait = true;
+                    self.skin_for = None
+                }
+                ("chart", n) => {
+                    let i = n.parse().unwrap_or(0);
+                    self.set().pick = i;
+                    self.layout()
+                }
+                ("song", n) => {
+                    let t = n.replace('_', " ");
+                    if let Some(i) = self.st().songs.iter().position(|s| s.title == t) {
+                        self.select(i, 0)
+                    }
+                }
+                ("at", n) => self.freeze = n.parse().ok(),
+                ("mod", k) => {
+                    let k = k.to_string();
+                    let m = &mut self.set().mods;
+                    let v = !m.get(&k);
+                    m.set(&k, v)
+                }
+                ("flip", _) => {
+                    let l = &mut self.set().look;
+                    l.up = !l.up
+                }
+                ("say", _) => {
+                    let m = &self.meter;
+                    let q = self.run.as_ref().map(|r| (r.now, r.counts, r.percent()));
+                    println!(
+                        "{:?} {:.0} fps slow {:.1} ms {:?} rows {} song {}",
+                        self.scene,
+                        m.fps,
+                        m.slow,
+                        q,
+                        self.rows.len(),
+                        self.song
+                    )
+                }
+                ("section", n) => self.section = n.parse().unwrap_or(0),
+                ("mouse", a) => {
+                    self.ui.x = a.parse().unwrap_or(0.);
+                    self.ui.y = w.next().unwrap_or("0").parse().unwrap_or(0.)
+                }
+                ("down", _) => self.ui.press(),
+                ("up", _) => self.ui.release(),
+                ("wheel", n) => self.ui.wheel += n.parse::<f32>().unwrap_or(0.),
+                ("custom", _) => self.customize(),
+                ("pick", a) => {
+                    let a = a.to_string();
+                    self.edit_script(&a)
+                }
+                ("panel", n) => {
+                    let v = n.parse().unwrap_or(0.);
+                    self.edit_scroll(v)
+                }
+                ("mine", f) => {
+                    let f = PathBuf::from(f);
+                    self.my_picture(&f)
+                }
+                ("look", _) => {
+                    let u = &self.cfg().look;
+                    println!(
+                        "look x {:.3} line {} lane {} combo {:.3},{:.3} s{} on {} groups {:?} slots {:?}",
+                        u.x, u.line, u.lane, u.combo.x, u.combo.y, u.combo.s, u.combo.on, u.groups, u.slots
+                    )
+                }
+                ("export", a) => {
+                    let f = w.next().map(PathBuf::from);
+                    let k = match a {
+                        "osu" => export::Kind::Osu,
+                        "qua" => export::Kind::Quaver,
+                        "sm" => export::Kind::Etterna,
+                        _ => export::Kind::Own,
+                    };
+                    self.export(k, f)
+                }
+                ("backup", f) => {
+                    let f = PathBuf::from(f);
+                    self.save_backup(Some(f))
+                }
+                ("openexport", _) => self.popup = Popup::Export,
+                ("pic", f) => self.new_back(std::path::Path::new(f)),
+                ("rclick", _) => self.ui.rclick = true,
+                ("rhold", _) => {
+                    self.ui.rclick = true;
+                    self.ui.rheld = true
+                }
+                ("rup", _) => self.ui.rheld = false,
+                ("forge", _) => self.open_forge(),
+                ("skins", _) => self.open_skins(None),
+                ("exskin", f) => {
+                    let osu = w.next() == Some("osu");
+                    let l: Vec<String> = self.ticked.iter().cloned().collect();
+                    let l = if l.is_empty() { vec![self.cfg().skin.clone()] } else { l };
+                    self.export_skins(l, osu, Some(PathBuf::from(f)))
+                }
+                ("filter", _) => self.popup = Popup::Filter,
+                ("more", _) => {
+                    self.popup = Popup::More;
+                    self.sure = None
+                }
+                ("compose", _) => {
+                    let c = self.pick();
+                    self.compose(c)
+                }
+                ("newchart", k) => self.new_chart(k.parse().unwrap_or(4)),
+                ("state", _) => println!("{}", self.compose_state()),
+                ("raw", k) => {
+                    self.focused = true;
+                    let d = w.next() == Some("1");
+                    let _ = self.input.send.send(input::Key {
+                        at: Instant::now(),
+                        code: input::code_of(k),
+                        down: d,
+                    });
+                }
+                ("hold", "ctrl") => self.mods_down.0 = !self.mods_down.0,
+                ("hold", "shift") => self.mods_down.1 = !self.mods_down.1,
+                ("rdown", _) => {
+                    self.ui.right = true;
+                    self.ui.press()
+                }
+                ("test", _) => {
+                    if self.compose.is_some() {
+                        self.test_here()
+                    }
+                }
+                ("scene", _) => println!("{:?}", self.scene),
+                ("popup", _) => println!("{:?} scroll {:.1} list {:.1}", self.popup, self.scroll, self.pos),
+                ("type", t) => {
+                    let t = t.replace('_', " ");
+                    self.text(&t)
+                }
+                ("load", f) => {
+                    let f = PathBuf::from(f);
+                    self.script.remove(0);
+                    self.take_files(vec![f]);
+                    return;
+                }
+                ("shot", f) => self.shot = Some((0, f.into())),
+                ("quit", _) => std::process::exit(0),
+                _ => {}
+            }
+            if self.store.is_none() {
+                return;
+            }
+            self.script.remove(0);
+            if self.shot.is_some() {
+                return;
+            }
+        }
+    }
+}
+
+fn score(p: &mut Pen, r: &Record, x: f32, y: f32, more: &str) {
+    let g = if r.failed.is_some() { "F" } else { grade(r.p) };
+    p.text(g, x, y + 38., 80., true, WHITE, Align::Left);
+    let gw = p.text_width(g, 80., true);
+    p.text(
+        &format!("{:.2}%", r.p),
+        x + gw + 20.,
+        y + 30.,
+        38.,
+        false,
+        WHITE,
+        Align::Left,
+    );
+    let mut t = format!("Best combo {}", r.max);
+    if r.drops > 0 {
+        t += &format!(", {} dropped", r.drops)
+    }
+    if let Some(f) = r.failed {
+        t += &format!(", failed at {}", clock(f / r.rate))
+    }
+    p.text(&(t + more), x + gw + 20., y + 62., 16., false, WHITE, Align::Left)
+}
+
+fn average(r: &Record) -> String {
+    if r.hits.is_empty() {
+        return "You hit nothing, so there is nothing to graph.".into();
+    }
+    format!(
+        "Average {:.1} ms {}, spread {:.1} ms. Up is early, down is late.",
+        r.mean.abs() * 1000.,
+        if r.mean < 0. { "early" } else { "late" },
+        r.sd * 1000.
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Filter,
+    Star,
+    Pin,
+    Pencil,
+    Folder,
+    Right,
+    Down,
+    Up,
+    Left,
+    Eye,
+    Shut,
+    Plus,
+}
+
+fn draw_icon(p: &mut Pen, i: Icon, x: f32, y: f32, c: Rgba, full: bool) {
+    let i_ = i;
+    let mut line = |a: (f32, f32), b: (f32, f32)| {
+        let n = (((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt() / 0.6)
+            .ceil()
+            .max(1.) as i32;
+        for k in 0..=n {
+            let t = k as f32 / n as f32;
+            p.disc(x + a.0 + (b.0 - a.0) * t, y + a.1 + (b.1 - a.1) * t, 0.95, c)
+        }
+    };
+    match i {
+        Icon::Star => {
+            let q = |k: i32, m: f32| {
+                let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.;
+                let r = if k % 2 == 0 { 9. } else { 4. } * m;
+                (a.cos() * r, a.sin() * r + 0.6)
+            };
+            for m in if full { vec![1., 0.8, 0.6, 0.4, 0.2] } else { vec![1.] } {
+                for k in 0..10 {
+                    line(q(k, m), q(k + 1, m))
+                }
+            }
+        }
+        Icon::Pin => {
+            let t = [
+                (-3., -8.),
+                (3., -8.),
+                (2.4, -2.),
+                (5., 1.),
+                (-5., 1.),
+                (-2.4, -2.),
+                (-3., -8.),
+            ];
+            for k in t.windows(2) {
+                line(k[0], k[1])
+            }
+            if full {
+                for q in [-2., -1., 0., 1., 2.] {
+                    line((q * 0.9, -7.5), (q * 1.7, 0.5))
+                }
+            }
+            line((0., 1.), (0., 8.))
+        }
+        Icon::Pencil => {
+            for k in [
+                ((-7., 7.), (-6., 3.)),
+                ((-6., 3.), (3.5, -6.5)),
+                ((3.5, -6.5), (6.5, -3.5)),
+                ((6.5, -3.5), (-3., 6.)),
+                ((-3., 6.), (-7., 7.)),
+            ] {
+                line(k.0, k.1)
+            }
+        }
+        Icon::Folder => {
+            for k in [
+                ((-9., -6.), (-3., -6.)),
+                ((-3., -6.), (-1., -3.5)),
+                ((-1., -3.5), (9., -3.5)),
+                ((9., -3.5), (9., 7.)),
+                ((9., 7.), (-9., 7.)),
+                ((-9., 7.), (-9., -6.)),
+                ((0., -0.5), (0., 4.5)),
+                ((-2.5, 2.), (2.5, 2.)),
+            ] {
+                line(k.0, k.1)
+            }
+        }
+        Icon::Filter => {
+            for k in [
+                ((-8., -7.), (8., -7.)),
+                ((8., -7.), (2., 0.5)),
+                ((2., 0.5), (2., 5.)),
+                ((2., 5.), (-2., 8.)),
+                ((-2., 8.), (-2., 0.5)),
+                ((-2., 0.5), (-8., -7.)),
+            ] {
+                line(k.0, k.1)
+            }
+        }
+        Icon::Plus => {
+            line((-7., 0.), (7., 0.));
+            line((0., -7.), (0., 7.))
+        }
+        Icon::Left => {
+            line((2., -4.5), (-2.5, 0.));
+            line((-2.5, 0.), (2., 4.5))
+        }
+        Icon::Eye | Icon::Shut => {
+            let q = |i: i32, s: f32| {
+                let t = i as f32 / 8.;
+                (-9. + 18. * t, s * 5.5 * (std::f32::consts::PI * t).sin())
+            };
+            for i in 0..8 {
+                line(q(i, 1.), q(i + 1, 1.));
+                if matches!(i_, Icon::Eye) {
+                    line(q(i, -1.), q(i + 1, -1.))
+                }
+            }
+            if matches!(i_, Icon::Eye) {
+                for k in 0..8 {
+                    let a = |k: i32| {
+                        let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                        (a.cos() * 2.2, a.sin() * 2.2)
+                    };
+                    line(a(k), a(k + 1))
+                }
+            } else {
+                for x in [-5.5, 0., 5.5f32] {
+                    let y = 5.5 * (std::f32::consts::PI * (x + 9.) / 18.).sin();
+                    line((x, y), (x * 1.25, y + 3.5))
+                }
+            }
+        }
+        Icon::Right => {
+            line((-2., -4.5), (2.5, 0.));
+            line((2.5, 0.), (-2., 4.5))
+        }
+        Icon::Down => {
+            line((-4.5, -2.), (0., 2.5));
+            line((0., 2.5), (4.5, -2.))
+        }
+        Icon::Up => {
+            line((-4.5, 2.), (0., -2.5));
+            line((0., -2.5), (4.5, 2.))
+        }
+    }
+}
+
+/// Where to save a file. Nothing when canceled.
+fn ask_save(_name: &str, _ext: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        return rfd::FileDialog::new()
+            .set_file_name(_name)
+            .add_filter(_ext, &[_ext])
+            .save_file();
+    }
+
+    #[allow(unreachable_code)]
+    None
+}
+
+/// The window library keeps a fullscreen window above everything, even when you switch to something else. This lets other windows go over it.
+fn not_on_top(_w: &Window) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(h) = _w.window_handle() {
+            if let RawWindowHandle::Win32(h) = h.as_raw() {
+                unsafe {
+                    SetWindowPos(
+                        h.hwnd.get() as *mut std::ffi::c_void,
+                        HWND_NOTOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct App {
+    gfx: Option<Gfx>,
+    core: Option<Core>,
+    broken: Option<String>,
+}
+
+impl App {
+    fn window_mode(&mut self) {
+        // window, borderless or exclusive fullscreen, on the picked monitor
+        let Some(c) = &mut self.core else { return };
+        if c.store.is_none() {
+            return;
+        }
+        c.screen = false;
+        let mons: Vec<_> = c.win.available_monitors().collect();
+        c.monitors = mons
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                m.name().map_or(format!("Monitor {}", i + 1), |n| {
+                    format!("{}: {}", i + 1, n.trim_start_matches("\\\\.\\"))
+                })
+            })
+            .collect();
+        let v = c.cfg().video.clone();
+        let m = mons
+            .get(v.monitor)
+            .cloned()
+            .or(c.win.current_monitor())
+            .or(mons.first().cloned());
+        let name = |x: &winit::monitor::VideoModeHandle| {
+            format!(
+                "{} x {}, {} Hz",
+                x.size().width,
+                x.size().height,
+                (x.refresh_rate_millihertz() as f64 / 1000.).round()
+            )
+        };
+        let mut l: Vec<_> = m
+            .iter()
+            .flat_map(|m| m.video_modes())
+            .filter(|x| x.size().height >= 600)
+            .collect();
+        l.sort_by_key(|x| {
+            std::cmp::Reverse((
+                x.size().width,
+                x.size().height,
+                x.refresh_rate_millihertz(),
+                x.bit_depth(),
+            ))
+        });
+        let mut seen = HashSet::new();
+        l.retain(|x| seen.insert(name(x)));
+        c.modes = l.iter().map(name).collect();
+        let full = match v.screen {
+            Screen::Windowed => None,
+            Screen::Borderless => Some(Fullscreen::Borderless(m)),
+            Screen::Fullscreen => l
+                .iter()
+                .find(|x| name(x) == v.mode)
+                .or(l.first())
+                .cloned()
+                .map(Fullscreen::Exclusive)
+                .or(Some(Fullscreen::Borderless(m))),
+        };
+        c.win.set_fullscreen(full);
+        not_on_top(&c.win);
+        c.save()
+    }
+
+    fn frame(&mut self) {
+        let (Some(g), Some(c)) = (&mut self.gfx, &mut self.core) else {
+            return;
+        };
+        if c.minimized {
+            std::thread::sleep(Duration::from_millis(30));
+            c.news();
+            return;
+        }
+        // waiting for the next frame when a limit is set: sleep most of it, then watch the clock
+        let cap = if !c.focused {
+            60
+        } else if c.scene == Scene::Play {
+            c.store.as_ref().map_or(60, |s| s.set.video.cap)
+        } else {
+            c.store.as_ref().map_or(60, |s| {
+                if s.set.video.cap > 0 && s.set.video.menu_cap > 0 {
+                    s.set.video.menu_cap.min(s.set.video.cap)
+                } else {
+                    s.set.video.menu_cap.max(s.set.video.cap)
+                }
+            })
+        };
+        if cap > 0 {
+            let gap = Duration::from_secs_f64(1. / cap as f64);
+            loop {
+                let now = Instant::now();
+                if now >= c.next {
+                    break;
+                }
+                let left = c.next - now;
+                if left > Duration::from_micros(1500) {
+                    std::thread::sleep(left - Duration::from_micros(1200))
+                } else {
+                    std::hint::spin_loop()
+                }
+            }
+            c.next = (c.next + gap).max(Instant::now())
+        } else {
+            c.next = Instant::now()
+        }
+        if c.resync && c.store.is_some() {
+            c.resync = false;
+            let s = c.cfg().video.sync;
+            g.sync(s);
+            c.info[2] = g.mode();
+            c.save()
+        }
+        let zoom = c.win.scale_factor() as f32 * c.store.as_ref().map_or(100, |s| s.set.video.zoom) as f32 / 100.;
+        if zoom != g.pen.zoom {
+            let old = g.pen.zoom;
+            c.ui.x *= old / zoom;
+            c.ui.y *= old / zoom;
+            g.pen.zoom = zoom
+        }
+        g.begin();
+        c.draw(&mut g.pen);
+        if let Some((_, f)) = c.shot.take() {
+            g.save_shot(f)
+        }
+        let see = c.scene != Scene::Play;
+        if see != c.cursor {
+            c.cursor = see;
+            c.win.set_cursor_visible(see)
+        }
+        g.end();
+        if c.screen {
+            self.window_mode()
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.core.is_some() || self.broken.is_some() {
+            return;
+        }
+        let win = match el.create_window(
+            Window::default_attributes()
+                .with_title("Featherkey")
+                .with_window_icon(Icon_::from_rgba(include_bytes!("../assets/icon.rgba").to_vec(), 64, 64).ok())
+                .with_inner_size(LogicalSize::new(1280, 800))
+                .with_min_inner_size(LogicalSize::new(760, 520)),
+        ) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                self.broken = Some(e.to_string());
+                el.exit();
+                return;
+            }
+        };
+        let store = Store::open();
+        match Gfx::new(win.clone(), store.set.video.vulkan) {
+            Ok(mut g) => {
+                g.sync(store.set.video.sync);
+                let info = [g.name.clone(), g.api.clone(), g.mode()];
+                self.core = Some(Core::new(win, store, info));
+                self.gfx = Some(g)
+            }
+            Err(e) => {
+                self.broken = Some(e);
+                el.exit()
+            }
+        }
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
+        let (Some(g), Some(c)) = (&mut self.gfx, &mut self.core) else {
+            return;
+        };
+        let z = g.pen.zoom;
+        match e {
+            WindowEvent::CloseRequested => {
+                if c.scene == Scene::Compose {
+                    c.compose_done()
+                }
+                c.save();
+                el.exit()
+            }
+            WindowEvent::Resized(s) => {
+                c.minimized = s.width == 0 || s.height == 0;
+                g.resize(s.width, s.height)
+            }
+            WindowEvent::Focused(f) => {
+                not_on_top(&c.win);
+                c.focused = f;
+                if !f {
+                    c.pause();
+                    c.ui.held = false
+                }
+            }
+            WindowEvent::CursorMoved { position: q, .. } => {
+                c.ui.x = q.x as f32 / z;
+                c.ui.y = q.y as f32 / z
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if state == ElementState::Pressed {
+                    c.ui.press()
+                } else {
+                    if c.ui.drag.is_some() {
+                        c.save()
+                    }
+                    c.ui.right = false;
+                    c.ui.release()
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } if c.scene == Scene::Menu => {
+                c.ui.rclick = true;
+                c.ui.rheld = true
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Right,
+                ..
+            } if c.scene != Scene::Compose => c.ui.rheld = false,
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Right,
+                ..
+            } if c.scene == Scene::Compose => {
+                if state == ElementState::Pressed {
+                    c.ui.right = true;
+                    c.ui.press()
+                } else {
+                    c.ui.right = false;
+                    c.ui.release()
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                c.ui.wheel += match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y * 100.,
+                    MouseScrollDelta::PixelDelta(q) => q.y as f32 / z,
+                }
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                let m = m.state();
+                c.mods_down = (m.control_key(), m.shift_key())
+            }
+            WindowEvent::DroppedFile(f) => {
+                if c.scene == Scene::Edit {
+                    c.my_picture(&f)
+                } else if c.scene == Scene::Menu
+                    && c.store.is_some()
+                    && f.extension().and_then(|x| x.to_str()).map_or(false, |x| {
+                        matches!(x.to_lowercase().as_str(), "png" | "jpg" | "jpeg" | "bmp")
+                    })
+                {
+                    c.new_back(&f)
+                } else {
+                    c.dropped.push(f)
+                }
+            }
+            WindowEvent::KeyboardInput { event: k, .. } => {
+                let at = Instant::now();
+                let PhysicalKey::Code(code) = k.physical_key else {
+                    return;
+                };
+                let name = match code {
+                    KeyCode::Enter => "Enter".to_string(),
+                    x => format!("{x:?}"),
+                };
+                let down = k.state == ElementState::Pressed;
+                if !c.input.raw && !k.repeat {
+                    let _ = c.input.send.send(input::Key {
+                        at,
+                        code: input::code_of(&name),
+                        down,
+                    });
+                }
+                if !down {
+                    return;
+                }
+                if name == "F11" && !k.repeat && c.store.is_some() {
+                    let v = &mut c.set().video;
+                    v.screen = if v.screen == Screen::Windowed {
+                        Screen::Borderless
+                    } else {
+                        Screen::Windowed
+                    };
+                    c.screen = true;
+                    return;
+                }
+                let was = c.typing || c.boxed() || c.field.is_some();
+                c.key(&name, k.repeat);
+                if was
+                    && (c.typing || c.boxed() || c.field.is_some())
+                    && !c.mods_down.0
+                    && !matches!(
+                        k.logical_key,
+                        WKey::Named(
+                            winit::keyboard::NamedKey::Backspace
+                                | winit::keyboard::NamedKey::Enter
+                                | winit::keyboard::NamedKey::Escape
+                                | winit::keyboard::NamedKey::Tab
+                        )
+                    )
+                {
+                    if let Some(t) = k.text {
+                        c.text(&t)
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        el.set_control_flow(ControlFlow::Poll);
+        self.frame()
+    }
+}
+
+pub fn run() -> Result<(), String> {
+    let el = EventLoop::new().map_err(|e| e.to_string())?;
+    el.set_control_flow(ControlFlow::Poll);
+    let mut a = App::default();
+    el.run_app(&mut a).map_err(|e| e.to_string())?;
+    if let Some(c) = &a.core {
+        c.save()
+    }
+    a.broken.map_or(Ok(()), Err)
+}

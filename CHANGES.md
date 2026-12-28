@@ -1,0 +1,70 @@
+## 1.0.0
+The first public release.
+A new built-in song: AugustUltraAmbience (Hyper Ultra Racing) by cynicmusic, with a 4K jack chart by HXDgmd. It replaces Equivalent Exchange.
+
+## 0.9.1
+K pauses the music, and K again plays it from the same place. It works everywhere except while you play and in the song editor.
+On the timeline, hold the right button to drag through the song. A left click jumps to a spot.
+
+## 0.9.0
+Every chart has a difficulty number next to its notes, holds and chords. Pick osu! stars or Etterna's rating in Settings, Gameplay. Both match the real ones and follow the song speed.
+Filter the song list: played or never played, from osu!, Etterna or Quaver, your own songs, and key counts.
+
+## 0.8.0
+Create your own skin: take the notes, holds, receptors, numbers and more from different skins and see it play while you pick.
+Export skins, one or many, for osu! or just as they came in. Search your skins, and delete the ones you don't want.
+Right-click a song, chart, folder or skin for a quick menu. Ctrl+Z brings back what you deleted.
+Skins whose notes and receptors don't match are lined up for you. The switch is in Settings, Look.
+F3 and F4 change the scroll speed while you play.
+The song keeps playing on the score screen until it is over.
+The song picture sits behind the title now. Settings, Look can spread it over the whole menu again.
+The menu is black, with solid bars.
+Dragging on the timeline works right away with normal pitch on. It used to go silent while the song was being prepared.
+The song in the menu goes on from where it is when you open Customize or the editor, leave a run or add files.
+A new icon.
+
+## 0.7.0
+Songs show their pictures: the background across the whole menu and behind the lanes, and the title card next to the details. Drop a pack again to add them to songs you already have.
+Background dim, for the menu and for playing, is in Settings, Look. At 100% they are hidden.
+Drop a picture on the window to give the song you are on a new background.
+Exports and backups keep the pictures.
+Point at a bar in the timeline to see how many notes per second that part has. Hold the left button and drag to move through the song.
+Fixed a crash when importing with normal pitch turned on.
+
+## 0.6.1
+Point at a skin in Settings, or at the skin arrows in Customize, to see it play.
+Hold ends sit lower: the tip meets the middle of the receptor and is gone the moment it passes.
+Faster frames while you play, most of all with many songs and skins.
+
+## 0.6.0
+Song editor: make charts with your keys or the mouse, edit any chart, and test from any point.
+Drop a sound file on the window to start a new song. It finds the tempo, or you can tap it.
+Rotate the combo, score, hit name and other parts in Customize. Pull the dot, or hold Shift and scroll.
+Delete charts and songs of your own under More.
+
+## 0.5.0
+Export songs to osu!, Quaver and Etterna, with the original sound inside.
+Save a backup of everything, or just your songs, skins, settings or scores.
+Two more mods: Scroll changes (SV) and Mines, both off until you turn them on. Mines come in four shapes, or match your skin.
+Keep normal pitch when you change the song rate.
+Opus songs play.
+Dev tools: hit boxes, this change log and the error log.
+
+## 0.4.0
+Import songs and skins from osu!, Quaver and Etterna. Drop files, packs or folders on the window.
+Fullscreen no longer stays on top of your other windows.
+
+## 0.3.0
+Customize: drag, resize and hide every part, swap a skin's pictures, or use your own.
+
+## 0.2.0
+Skins from osu!, Quaver and Etterna, each with its own layout.
+
+## 0.1.2
+Settings and Mods open with a click and stay open. Smoother scrolling.
+
+## 0.1.1
+DirectX 12 comes first, with Vulkan as an option.
+
+## 0.1.0
+The first version, written from the ground up in Rust.
