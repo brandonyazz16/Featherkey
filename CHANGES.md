@@ -1,3 +1,11 @@
+## 1.0.7
+Export any skin for osu!, Quaver or Etterna, whatever game it came from.
+Skins exported for osu! had osu!'s own receptors and an error while loading. Fixed. Export yours again to get them right.
+Quaver's .qs skin files can be loaded.
+The notes per second graph is much finer and shows the real number at every spot. It used to average 2 seconds at a time.
+Leaving from the main menu, with Esc or the X, asks if you are sure.
+In Settings, skin previews are on the left. The right-click menu has no shadow anymore.
+
 ## 1.0.6
 osu! accuracy, in Settings, Gameplay. It uses osu!mania's own windows and the chart's OD, with osu! grades. Runs you already have get it too.
 Settings has tabs now.

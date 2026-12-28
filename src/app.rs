@@ -66,6 +66,7 @@ enum Popup {
     More,
     Skins,
     Forge,
+    Quit,
 }
 
 enum News {
@@ -233,6 +234,7 @@ struct Core {
     games: HashMap<String, u8>,
     hard: HashMap<String, f64>,
     left_at: Option<f64>,
+    leave: bool,
     hushed: Option<f64>,
     done_at: Instant,
     song_id: Option<String>,
@@ -414,6 +416,7 @@ impl Core {
             games: HashMap::new(),
             hard: HashMap::new(),
             left_at: None,
+            leave: false,
             hushed: None,
             done_at: now,
             song_id: None,
@@ -1448,6 +1451,7 @@ impl Core {
                 }
                 if self.popup != Popup::None {
                     match name {
+                        "Enter" | "NumpadEnter" if self.popup == Popup::Quit && !again => self.leave = true,
                         "Escape" if self.skin_typing => self.skin_typing = false,
                         "Escape" => self.close(),
                         "Enter" if self.popup == Popup::Folder => self.folder_done(),
@@ -1546,6 +1550,7 @@ impl Core {
                         self.layout();
                         self.centre()
                     }
+                    "Escape" => self.popup = Popup::Quit,
                     _ => {}
                 }
             }
@@ -1669,7 +1674,7 @@ impl Core {
                 if let Some(p) = rfd::FileDialog::new()
                     .add_filter(
                         "Songs, skins and backups",
-                        &["osz", "qp", "osk", "zip", "7z", "osu", "qua", "sm", "ssc"],
+                        &["osz", "qp", "osk", "qs", "zip", "7z", "osu", "qua", "sm", "ssc"],
                     )
                     .pick_files()
                 {
@@ -1746,6 +1751,18 @@ impl Core {
     }
 
     /// What else you can do with a song.
+    fn quit_box(&mut self, p: &mut Pen) {
+        let (x, y, w, _) = self.popup_box(p, 400., 164.);
+        let half = (w - 64.) / 2.;
+        p.text("Exit Featherkey?", x + 28., y + 42., 26., true, WHITE, Align::Left);
+        if self.ui.button(p, x + 28., y + 88., half, 48., "Exit", true) {
+            self.leave = true
+        }
+        if self.ui.button(p, x + 36. + half, y + 88., half, 48., "Stay", false) {
+            self.close()
+        }
+    }
+
     fn more_box(&mut self, p: &mut Pen) {
         let i = self.song;
         let c = self.pick();
@@ -2359,6 +2376,7 @@ impl Core {
             Popup::More => self.more_box(p),
             Popup::Skins => self.skins_box(p),
             Popup::Forge => self.forge_box(p),
+            Popup::Quit => self.quit_box(p),
         }
     }
 
@@ -2904,34 +2922,36 @@ impl Core {
         // the timeline: how busy the chart is, with the minutes on top. Click to jump there.
         let th = if h0 < 560. { 52. } else { 92. };
         let ty = bottom - th;
-        let bars = (len / 2.).ceil().max(1.) as usize;
-        let mut a = vec![0u32; bars + 1];
-        for n in &c.notes {
-            let i = (n.t / 2.).max(0.) as usize;
-            if i < a.len() {
-                a[i] += 1
-            }
-        }
+        let bars = (w / 2.).floor().max(1.) as usize;
+        let a = c.busy(len, bars, set.rate);
         p.rect(x, ty, w, th, BLACK);
         let bw = w / bars as f32;
-        let top = a.iter().take(bars).copied().max().unwrap_or(0);
-        let full = (top as f32 * 1.25).max(32.);
+        let top = a.iter().copied().max().unwrap_or(0);
+        let full = (top as f32 * 1.15).max(16.);
         let on = (!c.notes.is_empty() && (self.scrub.is_some() || self.ui.over(x, ty - 28., w, th + 28.)))
             .then(|| (((self.ui.x - x) / bw).max(0.) as usize).min(bars - 1));
-        for (i, v) in a.iter().take(bars).enumerate() {
-            let bh = *v as f32 / full * th;
-            if on == Some(i) {
-                p.rect(x + i as f32 * bw, ty, bw.max(2.), th, grey(60))
+        let mut i = 0;
+        while i < bars {
+            let mut e = i + 1;
+            while e < bars && a[e] == a[i] {
+                e += 1
             }
-            if *v > 0 {
+            if a[i] > 0 {
+                let bh = a[i] as f32 / full * th;
                 p.rect(
                     x + i as f32 * bw,
                     bottom - bh,
-                    (bw - 1.).max(1.),
+                    (e - i) as f32 * bw + if e < bars { 0.5 } else { 0. },
                     bh,
-                    if on == Some(i) { WHITE } else { SOFT },
+                    SOFT,
                 )
             }
+            i = e
+        }
+        if let Some(i) = on {
+            let bh = a[i] as f32 / full * th;
+            p.rect(x + i as f32 * bw, ty, 2., th, grey(80));
+            p.rect(x + i as f32 * bw, bottom - bh, 2., bh, WHITE)
         }
         let total = len / set.rate;
         let step = [30., 60., 120., 300., 600.]
@@ -3004,8 +3024,8 @@ impl Core {
         }
         // the notes per second of the column you point at
         if let Some(i) = on {
-            let t = format!("{:.1} notes per second", a[i] as f64 / 2. * set.rate);
-            let when = clock(i as f64 * 2. / set.rate);
+            let t = format!("{} note{} per second", a[i], if a[i] == 1 { "" } else { "s" });
+            let when = clock((i as f64 + 0.5) / bars as f64 * len / set.rate);
             let (tw, cw) = (p.text_width(&t, 15., true), p.text_width(&when, 14., false));
             let bw2 = tw + cw + 34.;
             let bx = (x + (i as f32 + 0.5) * bw - bw2 / 2.).clamp(x, (x + w - bw2).max(x));
@@ -3703,9 +3723,17 @@ impl Core {
                         yy += 26.;
                         let n = self.st().skins.len() + 1;
                         let lh = 48. + (n.div_ceil(2) as f32 * 44. - 6.).min(302.);
-                        if let Some(id) =
-                            self.skin_list(p, ix, yy, iw - 8., lh, 2, &s.skin, false, (x + side + 38., x + w))
-                        {
+                        if let Some(id) = self.skin_list(
+                            p,
+                            ix,
+                            yy,
+                            iw - 8.,
+                            lh,
+                            2,
+                            &s.skin,
+                            false,
+                            (if x >= 330. { x } else { x + side + 38. }, x + w),
+                        ) {
                             if id != s.skin {
                                 self.set().skin = id;
                                 self.mini = None;
@@ -4173,7 +4201,7 @@ impl Core {
                         if self.ui.button(p, x2, yy + 28., cw, 46., "Add a folder", false) {
                             self.browse_folder()
                         }
-                        p.text_in("Drop these supported files to load songs and skins: .osz, .qp, .osk, .zip, .7z and folders.", ix, yy + 94., iw, 14., false, SOFT);
+                        p.text_in("Drop these supported files to load songs and skins: .osz, .qp, .osk, .qs, .zip, .7z and folders.", ix, yy + 94., iw, 14., false, SOFT);
                         yy += 126.;
                         p.text("Save a backup", ix, yy + 8., 16., true, WHITE, Align::Left);
                         yy += 24.;
@@ -4395,10 +4423,15 @@ impl Core {
                 ("forge", _) => self.open_forge(),
                 ("skins", _) => self.open_skins(None),
                 ("exskin", f) => {
-                    let osu = w.next() == Some("osu");
+                    let game = match w.next() {
+                        Some("osu") => crate::forge::To::Osu,
+                        Some("quaver") => crate::forge::To::Quaver,
+                        Some("etterna") => crate::forge::To::Etterna,
+                        _ => crate::forge::To::AsItWas,
+                    };
                     let l: Vec<String> = self.ticked.iter().cloned().collect();
                     let l = if l.is_empty() { vec![self.cfg().skin.clone()] } else { l };
-                    self.export_skins(l, osu, Some(PathBuf::from(f)))
+                    self.export_skins(l, game, Some(PathBuf::from(f)))
                 }
                 ("filter", _) => self.popup = Popup::Filter,
                 ("more", _) => {
@@ -4879,6 +4912,11 @@ impl ApplicationHandler for App {
         let z = g.pen.zoom;
         match e {
             WindowEvent::CloseRequested => {
+                if c.scene == Scene::Menu && c.store.is_some() && c.popup != Popup::Quit {
+                    c.popup = Popup::Quit;
+                    c.ctx = None;
+                    return;
+                }
                 if c.scene == Scene::Compose {
                     c.compose_done()
                 }
@@ -5022,7 +5060,11 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         el.set_control_flow(ControlFlow::Poll);
-        self.frame()
+        self.frame();
+        if let Some(c) = self.core.as_ref().filter(|c| c.leave) {
+            c.save();
+            el.exit()
+        }
     }
 }
 

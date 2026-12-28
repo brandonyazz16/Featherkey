@@ -146,7 +146,8 @@ impl Core {
         let (sw, sh) = (p.width(), p.height());
         let wide = if look.skinned { look.lane * sh / 480. } else { look.lane } * (k as f32 + 0.5);
         let shape = wide / sh;
-        let room = (sw - x1).max(x0) - 24.;
+        let left = self.popup == Popup::Settings && x0 >= 214.;
+        let room = if left { x0 } else { (sw - x1).max(x0) } - 24.;
         let (over, w) = if room >= 190. {
             (false, room.min(320.))
         } else {
@@ -162,7 +163,7 @@ impl Core {
             } else {
                 12.
             }
-        } else if sw - x1 >= x0 {
+        } else if sw - x1 >= x0 && !left {
             x1 + 12.
         } else {
             x0 - 12. - cw

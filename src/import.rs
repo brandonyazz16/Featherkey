@@ -845,7 +845,7 @@ fn is_sound(p: &str) -> bool {
 }
 
 fn is_pack(p: &str) -> bool {
-    matches!(ext(p).as_str(), "osz" | "qp" | "zip" | "7z" | "osk")
+    matches!(ext(p).as_str(), "osz" | "qp" | "zip" | "7z" | "osk" | "qs")
 }
 
 fn dir_of(p: &str) -> &str {

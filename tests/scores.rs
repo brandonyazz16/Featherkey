@@ -169,3 +169,25 @@ fn osu_accuracy() {
     }
     println!("{runs} runs the same");
 }
+
+/// The graph in the menu against counting by hand.
+#[test]
+fn graph_counts_right() {
+    let s = Store::open();
+    let c = &s.songs[0].charts[0];
+    let len = 79.;
+    assert!(c.notes.windows(2).all(|w| w[0].t <= w[1].t));
+    for rate in [0.5, 1., 1.6] {
+        let l = c.busy(len, 300, rate);
+        for (i, v) in l.iter().enumerate() {
+            let t = (i as f64 + 0.5) / 300. * len;
+            assert_eq!(
+                *v as usize,
+                c.notes
+                    .iter()
+                    .filter(|n| n.t >= t - rate / 2. && n.t < t + rate / 2.)
+                    .count()
+            )
+        }
+    }
+}

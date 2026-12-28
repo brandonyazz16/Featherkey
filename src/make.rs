@@ -1,7 +1,7 @@
 //! The skin builder, the list of your skins, the right-click menu, and bringing back what you deleted.
 use super::*;
 use crate::{
-    forge::{self, Source, PARTS},
+    forge::{self, Source, To, PARTS},
     skin::Skin,
 };
 
@@ -13,6 +13,12 @@ pub enum Ctx {
     Skin(String),
 }
 
+const GAMES: [(&str, To); 4] = [
+    ("osu!", To::Osu),
+    ("Quaver", To::Quaver),
+    ("Etterna", To::Etterna),
+    ("As it was", To::AsItWas),
+];
 /// Something you deleted: folders waiting in the trash and where they came from, or a single chart.
 pub enum Gone {
     Songs(Vec<(PathBuf, PathBuf)>, String),
@@ -330,20 +336,30 @@ impl Core {
                 }
             }
         }
-        for (i, t) in ["Export for osu!", "Export as they were"].iter().enumerate() {
-            let bx = ix + i as f32 * (half + 8.);
+        p.text(
+            "Export for",
+            ix,
+            by + 74.,
+            16.,
+            false,
+            if n == 0 { grey(90) } else { WHITE },
+            Align::Left,
+        );
+        let ew = (iw - 92. - 24.) / 4.;
+        for (i, (t, g)) in GAMES.iter().enumerate() {
+            let bx = ix + 92. + i as f32 * (ew + 8.);
             if n == 0 {
-                p.round(bx, by + 52., half, 44., 6., grey(32));
-                p.text(t, bx + half / 2., by + 74., 16., false, grey(90), Align::Center)
-            } else if self.ui.button(p, bx, by + 52., half, 44., t, i == 0) {
+                p.round(bx, by + 52., ew, 44., 6., grey(32));
+                p.text(t, bx + ew / 2., by + 74., 16., false, grey(90), Align::Center)
+            } else if self.ui.button(p, bx, by + 52., ew, 44., t, false) {
                 let l: Vec<String> = self.ticked.iter().cloned().collect();
-                self.export_skins(l, i == 0, None)
+                self.export_skins(l, *g, None)
             }
         }
     }
 
     /// One skin asks for a file name, several ask for a folder.
-    pub(super) fn export_skins(&mut self, l: Vec<String>, osu: bool, to: Option<PathBuf>) {
+    pub(super) fn export_skins(&mut self, l: Vec<String>, game: To, to: Option<PathBuf>) {
         self.save();
         let st = Store::open();
         let tx = self.news.0.clone();
@@ -354,7 +370,7 @@ impl Core {
                 .filter_map(|i| st.skins.iter().find(|s| s.id == *i).cloned())
                 .collect();
             l.sort_by_key(|s| low(&s.name));
-            let e = |s: &Skin| if osu { "osk" } else { forge::ext(s) };
+            let e = |s: &Skin| game.ext(s);
             let many = l.len() > 1;
             let Some(first) = l.first() else { return };
             let place = to.or_else(|| {
@@ -381,36 +397,25 @@ impl Core {
                         n += 1
                     }
                 }
-                match if osu {
-                    forge::for_osu(&st, s, &f)
-                } else {
-                    forge::pack(s, &f)
-                } {
+                match forge::export(&st, s, game, &f) {
                     Ok(_) => ok += 1,
                     Err(e) => bad.push(format!("{}: {e}", s.name)),
                 }
             }
             let mut m = if ok == 0 {
                 String::new()
-            } else if osu {
-                format!(
-                    "Saved {}. Double-click to add {} to osu!.",
-                    if ok == 1 {
-                        "the skin".into()
-                    } else {
-                        format!("{ok} skins")
-                    },
-                    if ok == 1 { "it" } else { "them" }
-                )
             } else {
-                format!(
-                    "Saved {}.",
-                    if ok == 1 {
-                        "the skin".into()
-                    } else {
-                        format!("{ok} skins")
-                    }
-                )
+                let (n, it) = if ok == 1 {
+                    ("the skin".to_string(), "it")
+                } else {
+                    (format!("{ok} skins"), "them")
+                };
+                match game {
+                    To::Osu => format!("Saved {n}. Double-click to add {it} to osu!."),
+                    To::Quaver => format!("Saved {n}. Drag {it} into Quaver to add {it}."),
+                    To::Etterna => format!("Saved {n}. Unzip {it} into Etterna's NoteSkins/dance folder."),
+                    To::AsItWas => format!("Saved {n}."),
+                }
             };
             if !bad.is_empty() {
                 m += &format!(" Could not export {}", bad.join(", "))
@@ -989,7 +994,9 @@ impl Core {
                     ("Use this skin", 0),
                     ("Customize it", 2),
                     ("Export for osu!", 6),
-                    ("Export as it was", 7),
+                    ("Export for Quaver", 7),
+                    ("Export for Etterna", 8),
+                    ("Export as it was", 10),
                     ("Delete skin", 9),
                 ],
             ),
@@ -1001,7 +1008,6 @@ impl Core {
             mx.min(p.width() - w - 8.),
             if my + h > p.height() - 8. { (my - h).max(8.) } else { my },
         );
-        p.blur_rect(x - 12., y - 8., w + 24., h + 24., 18., alpha(BLACK, 0.7));
         p.round(x, y, w, h, 8., PANEL);
         p.outline(x, y, w, h, 8., 1.5, grey(90));
         p.text_in(&title, x + 14., y + 21., w - 28., 13.5, false, SOFT);
@@ -1130,7 +1136,16 @@ impl Core {
                         self.customize()
                     }
                 }
-                6 | 7 => self.export_skins(vec![id], k == 6, None),
+                6 | 7 | 8 | 10 => self.export_skins(
+                    vec![id],
+                    match k {
+                        6 => To::Osu,
+                        7 => To::Quaver,
+                        8 => To::Etterna,
+                        _ => To::AsItWas,
+                    },
+                    None,
+                ),
                 _ => {
                     self.ticked.remove(&id);
                     self.delete_skins(vec![id])

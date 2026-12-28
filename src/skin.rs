@@ -352,6 +352,14 @@ impl Skin {
         self.dims.get(f).copied().unwrap_or((64., 64.))
     }
 
+    /// Built with the skin builder, not brought in from a game.
+    pub fn made_here(&self) -> bool {
+        self.ini
+            .general
+            .get("author")
+            .map_or(false, |x| x == "Made in Featherkey")
+    }
+
     pub fn slots(&self, k: usize) -> Slots {
         match self.kind {
             Kind::Osu => self.osu_slots(k),
