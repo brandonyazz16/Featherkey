@@ -3009,18 +3009,18 @@ impl Core {
         }
         self.ui.off = was;
         let k = Store::key(s, set.pick);
-        let id = if set.best_tab {
-            k + &set.mods.tag() + "|best"
-        } else {
-            k + "|last"
-        };
         let b = self.st().best(s, set.pick, set.mods);
-        let r = self.store.as_mut().unwrap().run(&id).cloned();
+        let st = self.store.as_mut().unwrap();
+        let r = if set.best_tab {
+            st.best_run(&k, set.mods)
+        } else {
+            st.run(&(k + "|last")).cloned()
+        };
         let Some(r) = r else {
             let t = if b == 0. {
                 "Your run shows up here.".to_string()
             } else if set.best_tab {
-                format!("Your best is {b:.2}% {}, but its details were never saved. Beat it again, then the details will show up.", grade(b))
+                format!("Your best is {b:.2}% {}, but its details were never saved. Play it again, then the details will show up.", grade(b))
             } else {
                 "Your next run is here.".into()
             };
@@ -3028,22 +3028,19 @@ impl Core {
             return;
         };
         let m = r.mods.names();
-        p.text_in(
-            &format!(
+        let head = if set.best_tab && b > r.p + 0.01 {
+            format!("Best {b:.2}%, saved without details")
+        } else {
+            format!(
                 "{}, {:.2}x, judge {}{}{}",
                 when(r.at),
                 r.rate,
                 r.judge,
                 if r.rel { ", timed releases" } else { "" },
                 if m.is_empty() { m } else { format!(", {m}") }
-            ),
-            x + 226.,
-            y + 20.,
-            w - 226.,
-            15.5,
-            false,
-            soft,
-        );
+            )
+        };
+        p.text_in(&head, x + 226., y + 20., w - 226., 15.5, false, soft);
         let (yy, hh) = (y + 56., (h - 56.).min(430.));
         if hh < 70. {
             return;
@@ -3051,6 +3048,17 @@ impl Core {
         let wide = w > 560.;
         let half = if wide { w * 0.42 - 16. } else { w };
         score(p, &r, x, yy, "");
+        // no room for everything here, so the whole run is one click away
+        if (!wide || hh <= 250.)
+            && !self.preview
+            && self.ui.button(p, x + w - 90., yy + 12., 90., 40., "Details", false)
+        {
+            self.say.clear();
+            self.result = Some((r.clone(), false, false));
+            self.done_at = Instant::now();
+            self.scene = Scene::Done;
+            return;
+        }
         if hh > 250. {
             field::counts(p, &r.counts, x, yy + 96., half, 25.)
         }

@@ -1,3 +1,7 @@
+## 1.0.4
+Best run always shows details now. Before, an old best that was saved without them kept every lower score from showing up.
+A Details button next to your score opens the whole score screen again, when the window is too small to show everything.
+
 ## 1.0.3
 The sound follows Windows when you switch headphones or speakers, or when the output drops out. Before, the game went silent until a restart.
 While K has the music paused, a sign says so. Click it or press K to play again.

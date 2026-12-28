@@ -1014,6 +1014,16 @@ impl Store {
         self.runs[id].as_ref()
     }
 
+    /// The run to show as the best one. If a best has no details, the last run with the same mods stands in.
+    pub fn best_run(&mut self, key: &str, m: Mods) -> Option<Record> {
+        if let Some(r) = self.run(&format!("{key}{}|best", m.tag())) {
+            return Some(r.clone());
+        }
+        self.run(&format!("{key}|last"))
+            .filter(|r| r.failed.is_none() && r.mods.tag() == m.tag())
+            .cloned()
+    }
+
     fn put_run(&mut self, id: String, r: Record) {
         let _ = put(
             &self.run_path(&id),
@@ -1026,7 +1036,6 @@ impl Store {
     pub fn finish(&mut self, song: usize, chart: usize, r: &Record) -> bool {
         let s = &self.songs[song];
         let k = Self::key(s, chart);
-        let before = self.best(s, chart, r.mods);
         self.put_run(k.clone() + "|last", r.clone());
         if r.failed.is_some() {
             return false;
@@ -1043,8 +1052,9 @@ impl Store {
             self.set.best.insert(id, (r.p * 1000.).round() / 1000.);
         }
         let b = k + &r.mods.tag() + "|best";
-        let old = self.run(&b).map_or(0., |x| x.p);
-        if r.p >= before.max(old) {
+        let old = self.run(&b).map(|x| x.p);
+        if old.map_or(true, |o| r.p >= o) {
+            // an old best without details never stands in the way
             self.put_run(b, r.clone())
         }
         self.save();
