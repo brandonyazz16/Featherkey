@@ -1134,9 +1134,12 @@ impl Core {
         let extra = if st.set.mods.sv || st.set.mods.mines {
             st.extras(s, c)
         } else {
-            Extras::default()
+            Extras {
+                od: Some(st.od(s, c)),
+                ..Default::default()
+            }
         };
-        let run = Run::new(
+        let mut run = Run::new(
             s,
             c,
             auto,
@@ -1147,6 +1150,7 @@ impl Core {
             self.seed,
             &extra,
         );
+        run.osu_on = st.set.osu_acc;
         self.codes = st.set.keys[&c.keys].iter().map(|k| input::code_of(k)).collect();
         let rate = run.rate;
         self.run = Some(run);
@@ -1185,6 +1189,27 @@ impl Core {
         }
         self.audio.stop();
         self.scene = Scene::Pause
+    }
+
+    /// More than 4 seconds until the first note.
+    fn empty_intro(&self) -> bool {
+        self.scene == Scene::Play
+            && self.freeze.is_none()
+            && self.run.as_ref().map_or(false, |r| r.start - r.now > 4. * r.rate)
+    }
+
+    /// Goes to 2.5 seconds before the first note.
+    fn skip_intro(&mut self) {
+        let Some(p) = self.pcm.clone() else { return };
+        let off = self.cfg().offset / 1000.;
+        let Some(r) = &mut self.run else { return };
+        let rate = r.rate;
+        r.now = r.start - 2.5 * rate;
+        r.down.fill(false);
+        let at = r.now + off;
+        let (p, sp) = self.sound_now().unwrap_or((p, rate));
+        self.audio.play(p, at / (rate / sp), sp, 0.15, 0.);
+        while self.input.keys.try_recv().is_ok() {}
     }
 
     fn resume(&mut self) {
@@ -1381,6 +1406,9 @@ impl Core {
             }
             Scene::Compose => self.compose_key(name, again),
             Scene::Play => {
+                if name == "Space" && !again && self.empty_intro() {
+                    return self.skip_intro();
+                }
                 if self.codes.contains(&input::code_of(name)) {
                     return;
                 }
@@ -2115,6 +2143,16 @@ impl Core {
                 )
             }
         }
+        if self.empty_intro() {
+            p.loud(
+                "Press Space to skip",
+                w * set.look.x,
+                h * 0.62,
+                18.,
+                WHITE,
+                Align::Center,
+            )
+        }
         if self.scene == Scene::Pause {
             p.rect(0., 0., w, h, alpha(BLACK, 0.91));
             let (x, y) = (w / 2. - 160., h / 2. - 130.);
@@ -2219,6 +2257,7 @@ impl Core {
             } else {
                 ""
             },
+            st.set.osu_acc,
         );
         field::counts(p, &r.counts, x, y + 104., half, 29.);
         field::plot(p, &r, x + half + 36., y, half, 278.);
@@ -2854,7 +2893,7 @@ impl Core {
         let line = if !self.say.is_empty() {
             self.say.clone()
         } else if b > 0. {
-            format!("Best {b:.2}% {}", grade(b))
+            format!("Best {b:.2}% {}", mark(b, set.osu_acc))
         } else if set.mods != Mods::default() {
             "Have not played with these mods yet".into()
         } else {
@@ -3010,7 +3049,7 @@ impl Core {
             let t = if b == 0. {
                 "Your run shows up here.".to_string()
             } else if set.best_tab {
-                format!("Your best is {b:.2}% {}, but its details were never saved. Play it again, then the details will show up.", grade(b))
+                format!("Your best is {b:.2}% {}, but its details were never saved. Play it again, then the details will show up.", mark(b, set.osu_acc))
             } else {
                 "Your next run is here.".into()
             };
@@ -3018,7 +3057,7 @@ impl Core {
             return;
         };
         let m = r.mods.names();
-        let head = if set.best_tab && b > r.p + 0.01 {
+        let head = if set.best_tab && b > r.shown(set.osu_acc) + 0.01 {
             format!("Best {b:.2}%, saved without details")
         } else {
             format!(
@@ -3037,7 +3076,7 @@ impl Core {
         }
         let wide = w > 560.;
         let half = if wide { w * 0.42 - 16. } else { w };
-        score(p, &r, x, yy, "");
+        score(p, &r, x, yy, "", set.osu_acc);
         // no room for everything here, so the whole run is one click away
         if (!wide || hh <= 250.)
             && !self.preview
@@ -3502,11 +3541,25 @@ impl Core {
         if self.log.is_some() {
             return self.log_page(p);
         }
-        let (x, y, w, h) = self.popup_box(p, 780., 740.);
+        let (x, y, w, h) = self.popup_box(p, 980., 740.);
         p.text("Settings", x + 28., y + 38., 28., true, WHITE, Align::Left);
         if self.ui.button(p, x + w - 28. - 80., y + 16., 80., 44., "Close", false) {
             return self.close();
         }
+        let tab = if self.section < TABS.len() { self.section } else { 0 };
+        let side = 172.;
+        let step = ((h - 90.) / TABS.len() as f32).min(46.);
+        for (i, t) in TABS.iter().enumerate() {
+            let ty = y + 78. + i as f32 * step;
+            if self.ui.button(p, x + 20., ty, side, step - 6., t, tab == i) && tab != i {
+                self.section = i;
+                self.scroll = 0.;
+                self.scroll_to = 0.;
+                self.wait_key = None;
+                self.save()
+            }
+        }
+        p.rect(x + side + 38., y + 78., 1., h - 102., LINE);
         let (top, view) = (y + 74., h - 90.);
         if self.ui.over(x, top, w, view) && !self.list_over {
             self.scroll_to -= self.ui.wheel
@@ -3524,40 +3577,13 @@ impl Core {
         if self.ui.y < top || self.ui.y > top + view {
             self.ui.y = -9999.
         }
-        let (ix, iw) = (x + 28., w - 56.);
+        let (ix, iw) = (x + side + 58., w - side - 86.);
         let cw = (iw - 36.) / 2.;
         let x2 = ix + cw + 36.;
-        let mut yy = top - (self.scroll * p.zoom).round() / p.zoom;
+        let mut yy = top + 6. - (self.scroll * p.zoom).round() / p.zoom;
         let start = yy;
-        for (i, name) in [
-            "Gameplay",
-            "Look",
-            "Mods",
-            "Video",
-            "Sound",
-            "Keys",
-            "Import and backup",
-            "Dev tools",
-            "About",
-        ]
-        .iter()
-        .enumerate()
-        {
-            let open = self.section == i;
-            if self.ui.click(ix, yy, iw, 54.) {
-                self.section = if open { 99 } else { i }
-            }
-            p.text(name, ix, yy + 27., 18., true, WHITE, Align::Left);
-            draw_icon(
-                p,
-                if open { Icon::Up } else { Icon::Down },
-                ix + iw - 12.,
-                yy + 27.,
-                SOFT,
-                false,
-            );
-            yy += 54.;
-            if open {
+        for i in 0..TABS.len() {
+            if tab == i {
                 let s = self.cfg().clone();
                 let v = s.video.clone();
                 match i {
@@ -3635,6 +3661,28 @@ impl Core {
                             self.set().etterna = n == 1;
                             self.save()
                         }
+                        yy += 80.;
+                        p.text("Accuracy", ix, yy, 16., false, WHITE, Align::Left);
+                        p.text(
+                            if s.osu_acc {
+                                "Uses the chart's OD, or 8 if it has none"
+                            } else {
+                                "Wife3, the same as Etterna"
+                            },
+                            ix + iw,
+                            yy,
+                            14.,
+                            false,
+                            SOFT,
+                            Align::Right,
+                        );
+                        if let Some(n) = self
+                            .ui
+                            .pick(p, ix, yy + 18., iw, &["osu!", "Etterna"], !s.osu_acc as usize)
+                        {
+                            self.set().osu_acc = n == 0;
+                            self.save()
+                        }
                         yy += 76.
                     }
                     1 => {
@@ -3655,7 +3703,9 @@ impl Core {
                         yy += 26.;
                         let n = self.st().skins.len() + 1;
                         let lh = 48. + (n.div_ceil(2) as f32 * 44. - 6.).min(302.);
-                        if let Some(id) = self.skin_list(p, ix, yy, iw - 8., lh, 2, &s.skin, false, (x, x + w)) {
+                        if let Some(id) =
+                            self.skin_list(p, ix, yy, iw - 8., lh, 2, &s.skin, false, (x + side + 38., x + w))
+                        {
                             if id != s.skin {
                                 self.set().skin = id;
                                 self.mini = None;
@@ -4152,7 +4202,7 @@ impl Core {
                             p,
                             ix,
                             yy,
-                            cw,
+                            iw,
                             "Show hit boxes",
                             "Draws each note's real timing windows while you play",
                             s.boxes,
@@ -4160,11 +4210,12 @@ impl Core {
                             self.set().boxes = !s.boxes;
                             self.save()
                         }
+                        yy += 58.;
                         if self.ui.toggle(
                             p,
-                            x2,
+                            ix,
                             yy,
-                            cw,
+                            iw,
                             "Show frame rate",
                             "And sound delay and key timing, everywhere",
                             v.fps,
@@ -4213,7 +4264,6 @@ impl Core {
                     _ => {}
                 }
             }
-            p.rect(ix, yy, iw, 1., LINE);
         }
         p.unclip();
         self.ui.x = was.0;
@@ -4408,19 +4458,25 @@ impl Core {
     }
 }
 
-fn score(p: &mut Pen, r: &Record, x: f32, y: f32, more: &str) {
-    let g = if r.failed.is_some() { "F" } else { grade(r.p) };
+/// Never rounded up to 100.
+fn pct(v: f64) -> String {
+    format!("{:.2}%", if v < 100. { v.min(99.99) } else { v })
+}
+
+fn mark(v: f64, osu: bool) -> &'static str {
+    if osu {
+        osu_grade(v)
+    } else {
+        grade(v)
+    }
+}
+
+fn score(p: &mut Pen, r: &Record, x: f32, y: f32, more: &str, osu: bool) {
+    let v = r.shown(osu);
+    let g = if r.failed.is_some() { "F" } else { mark(v, osu) };
     p.text(g, x, y + 38., 80., true, WHITE, Align::Left);
     let gw = p.text_width(g, 80., true);
-    p.text(
-        &format!("{:.2}%", r.p),
-        x + gw + 20.,
-        y + 30.,
-        38.,
-        false,
-        WHITE,
-        Align::Left,
-    );
+    p.text(&pct(v), x + gw + 20., y + 30., 38., false, WHITE, Align::Left);
     let mut t = format!("Best combo {}", r.max);
     if r.drops > 0 {
         t += &format!(", {} dropped", r.drops)
@@ -4430,6 +4486,18 @@ fn score(p: &mut Pen, r: &Record, x: f32, y: f32, more: &str) {
     }
     p.text(&(t + more), x + gw + 20., y + 62., 16., false, WHITE, Align::Left)
 }
+
+const TABS: [&str; 9] = [
+    "Gameplay",
+    "Look",
+    "Mods",
+    "Video",
+    "Sound",
+    "Keys",
+    "Import and backup",
+    "Dev tools",
+    "About",
+];
 
 fn average(r: &Record) -> String {
     if r.hits.is_empty() {

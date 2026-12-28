@@ -617,7 +617,7 @@ pub fn backup(st: &Store, w: Want, to: &Path, say: &mut dyn FnMut(String)) -> Re
             .as_object()
             .unwrap()
             .iter()
-            .filter(|(k, _)| *k != "best" && *k != "ui" && !SORTING.contains(&k.as_str()))
+            .filter(|(k, _)| *k != "best" && *k != "bestOsu" && *k != "ui" && !SORTING.contains(&k.as_str()))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect::<serde_json::Map<_, _>>()
             .into()
@@ -635,6 +635,8 @@ pub fn backup(st: &Store, w: Want, to: &Path, say: &mut dyn FnMut(String)) -> Re
             let Some(id) = v["id"].as_str() else { continue };
             if let Some(x) = id.strip_suffix("|best") {
                 l.push(json!({ "id": x, "last": null, "best": v["run"] }))
+            } else if let Some(x) = id.strip_suffix("|osu") {
+                l.push(json!({ "id": x, "last": null, "best": null, "osu": v["run"] }))
             } else {
                 l.push(json!({ "id": id, "last": v["run"], "best": null }))
             }

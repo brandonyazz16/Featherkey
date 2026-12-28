@@ -303,6 +303,8 @@ pub struct Settings {
     pub boxes: bool,
     pub keep_pitch: bool,
     pub no_win: bool,
+    pub osu_acc: bool,
+    pub best_osu: BTreeMap<String, f64>,
     pub etterna: bool,
     pub video: Video,
     pub star: Vec<String>,
@@ -348,6 +350,8 @@ impl Default for Settings {
             etterna: false,
             keep_pitch: false,
             no_win: false,
+            osu_acc: false,
+            best_osu: Default::default(),
             video: Video {
                 screen: Screen::Windowed,
                 monitor: 0,
@@ -422,6 +426,7 @@ impl Settings {
         s.fit = v["fit"].as_bool().unwrap_or(s.fit);
         s.boxes = v["boxes"].as_bool().unwrap_or(s.boxes);
         s.keep_pitch = v["keepPitch"].as_bool().unwrap_or(s.keep_pitch);
+        s.osu_acc = v["accuracy"].as_str().map_or(s.osu_acc, |x| x == "osu");
         s.no_win = v["blockWindowsKey"].as_bool().unwrap_or(s.no_win);
         s.etterna = v["difficulty"].as_str().map_or(s.etterna, |x| x == "etterna");
         if let Some(i) = v["mine"].as_str().and_then(|x| MINES.iter().position(|m| m.0 == x)) {
@@ -464,6 +469,14 @@ impl Settings {
             o.zoom = within(&d["zoom"], 60., 200., 100.) as u32;
             o.fps = d["fps"].as_bool().unwrap_or(o.fps);
             o.vulkan = d["vulkan"].as_bool().unwrap_or(o.vulkan)
+        }
+        if let Some(b) = v["bestOsu"].as_object() {
+            for (k, x) in b {
+                if let Some(x) = x.as_f64() {
+                    let e = s.best_osu.entry(k.clone()).or_insert(0.);
+                    *e = e.max(x)
+                }
+            }
         }
         s.sorting(v);
         if let Some(b) = v["best"].as_object() {
@@ -556,7 +569,7 @@ impl Settings {
         looks[&self.look_key] = self.look.write();
         o.remove("ui");
         let d = &self.video;
-        let add = json!({ "speed": self.speed, "rate": self.rate, "judge": self.judge, "rel": self.rel, "offset": self.offset, "vol": self.vol, "menuSong": self.menu_song, "backTitle": self.back_menu, "backWide": self.back_wide, "backPlay": self.back_play, "runTab": if self.best_tab { "best" } else { "last" }, "keys": self.keys.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(), "mods": m, "looks": looks, "skin": self.skin, "even": self.even, "fit": self.fit, "boxes": self.boxes, "keepPitch": self.keep_pitch, "blockWindowsKey": self.no_win, "difficulty": if self.etterna { "etterna" } else { "osu" }, "mine": MINES[self.mine].0, "star": self.star, "pin": self.pin, "folders": self.folders, "where": self.home, "open": self.open, "song": self.song, "pick": self.pick, "best": self.best,
+        let add = json!({ "speed": self.speed, "rate": self.rate, "judge": self.judge, "rel": self.rel, "offset": self.offset, "vol": self.vol, "menuSong": self.menu_song, "backTitle": self.back_menu, "backWide": self.back_wide, "backPlay": self.back_play, "runTab": if self.best_tab { "best" } else { "last" }, "keys": self.keys.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(), "mods": m, "looks": looks, "skin": self.skin, "even": self.even, "fit": self.fit, "boxes": self.boxes, "keepPitch": self.keep_pitch, "blockWindowsKey": self.no_win, "accuracy": if self.osu_acc { "osu" } else { "etterna" }, "bestOsu": self.best_osu, "difficulty": if self.etterna { "etterna" } else { "osu" }, "mine": MINES[self.mine].0, "star": self.star, "pin": self.pin, "folders": self.folders, "where": self.home, "open": self.open, "song": self.song, "pick": self.pick, "best": self.best,
             "video": { "screen": match d.screen { Screen::Windowed => "windowed", Screen::Borderless => "borderless", Screen::Fullscreen => "fullscreen" }, "monitor": d.monitor, "mode": d.mode, "vsync": d.sync == Sync::VSync, "cap": d.cap, "menuCap": d.menu_cap, "zoom": d.zoom, "fps": d.fps, "vulkan": d.vulkan } });
         for (k, v) in add.as_object().unwrap() {
             o.insert(k.clone(), v.clone());
@@ -570,6 +583,7 @@ impl Settings {
 pub struct Record {
     pub at: f64,
     pub p: f64,
+    pub osu: f64,
     pub rate: f64,
     pub judge: usize,
     pub rel: bool,
@@ -609,6 +623,29 @@ fn unpack(v: &Value) -> Vec<(f64, Option<f64>)> {
 }
 
 impl Record {
+    pub fn shown(&self, osu: bool) -> f64 {
+        if osu {
+            self.osu
+        } else {
+            self.p
+        }
+    }
+
+    /// osu! accuracy for a run from before it was kept, worked out from its hits.
+    fn old_osu(&self, od: f64) -> f64 {
+        let l: Vec<f64> = self
+            .hits
+            .iter()
+            .chain(&self.tails)
+            .map(|x| x.1.map_or(0., |d| crate::game::osu_note(d, od)))
+            .collect();
+        if l.is_empty() {
+            return 0.;
+        }
+        let lost = if self.rel { 0. } else { self.drops as f64 * 300. };
+        ((l.iter().sum::<f64>() - lost) / (l.len() as f64 * 300.) * 100.).clamp(0., 100.)
+    }
+
     pub fn of(r: &Run, at: f64) -> Record {
         let d: Vec<f64> = r.hits.iter().filter_map(|x| x.1).collect();
         let n = d.len().max(1) as f64;
@@ -616,7 +653,8 @@ impl Record {
         let sd = (d.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n).sqrt();
         Record {
             at,
-            p: r.percent(),
+            p: r.wife(),
+            osu: r.osu(),
             rate: r.rate,
             judge: r.judge,
             rel: r.rel,
@@ -644,7 +682,7 @@ impl Record {
         if self.mods.cover > 0 {
             m.insert("cover".into(), self.mods.cover.into());
         }
-        let mut v = json!({ "at": self.at, "p": self.p, "rate": self.rate, "judge": self.judge, "rel": self.rel, "counts": self.counts, "max": self.max, "drops": self.drops, "mean": self.mean, "sd": self.sd, "win": self.win, "end": self.end, "hits": pack(&self.hits), "tails": pack(&self.tails), "mods": m });
+        let mut v = json!({ "at": self.at, "p": self.p, "osu": self.osu, "rate": self.rate, "judge": self.judge, "rel": self.rel, "counts": self.counts, "max": self.max, "drops": self.drops, "mean": self.mean, "sd": self.sd, "win": self.win, "end": self.end, "hits": pack(&self.hits), "tails": pack(&self.tails), "mods": m });
         if let Some(f) = self.failed {
             v["failed"] = f.into()
         }
@@ -661,6 +699,7 @@ impl Record {
         let mut r = Record {
             at: n("at"),
             p: n("p"),
+            osu: v["osu"].as_f64().unwrap_or(-1.),
             rate: n("rate").max(0.1),
             judge: n("judge") as usize,
             rel: v["rel"].as_bool().unwrap_or(false),
@@ -683,6 +722,11 @@ impl Record {
         }
         Some(r)
     }
+}
+
+/// Never rounded up, so only a perfect run reads 100.
+fn down3(p: f64) -> f64 {
+    (p * 1000. + 1e-6).floor() / 1000.
 }
 
 pub fn safe(s: &str) -> String {
@@ -721,6 +765,7 @@ pub struct Store {
     pub skins: Vec<Arc<Skin>>,
     pub opened: bool,
     runs: HashMap<String, Option<Record>>,
+    ods: std::cell::RefCell<HashMap<String, f64>>,
 }
 
 impl Store {
@@ -736,15 +781,21 @@ impl Store {
             skins: vec![],
             opened: false,
             runs: HashMap::new(),
+            ods: Default::default(),
             dir,
         };
+        let mut old = false;
         if let Some(v) = fs::read(s.dir.join("settings.json"))
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         {
+            old = !v["bestOsu"].is_object();
             s.set.read(&v)
         }
         s.load();
+        if old {
+            s.fill_osu()
+        }
         s
     }
 
@@ -795,10 +846,30 @@ impl Store {
 
     /// Scroll changes and mines, read from the file the chart came from.
     pub fn extras(&self, s: &Song, c: &chart::Chart) -> crate::game::Extras {
+        let mut x = self.source(s, c, false).unwrap_or_default();
+        x.od = Some(self.od(s, c));
+        x
+    }
+
+    /// The overall difficulty osu! accuracy goes by: the chart's own when it came from osu!, otherwise 8.
+    pub fn od(&self, s: &Song, c: &chart::Chart) -> f64 {
+        let k = format!("{}|{}|{}", s.id, c.keys, c.name);
+        if let Some(x) = self.ods.borrow().get(&k) {
+            return *x;
+        }
+        let x = self.source(s, c, true).and_then(|x| x.od).unwrap_or(8.);
+        self.ods.borrow_mut().insert(k, x);
+        x
+    }
+
+    fn source(&self, s: &Song, c: &chart::Chart, osu: bool) -> Option<crate::game::Extras> {
         let mut l: Vec<PathBuf> = fs::read_dir(self.song_dir(&s.id).join("source"))
             .map(|d| d.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
         l.sort();
+        if osu {
+            l.retain(|p| p.extension().map_or(false, |x| x.eq_ignore_ascii_case("osu")))
+        }
         let mut named = None;
         let pack = |q: &crate::import::Read1| {
             let mut mines: Vec<(f64, usize)> = q
@@ -811,6 +882,7 @@ impl Store {
             crate::game::Extras {
                 sv: q.sv.clone(),
                 mines,
+                od: q.od,
             }
         };
         for p in l {
@@ -827,14 +899,14 @@ impl Store {
                             .map_or(false, |(a, b)| a.lane == b.lane && (a.t - b.t).abs() < 0.002)
                     });
                 if near {
-                    return pack(&q);
+                    return Some(pack(&q));
                 }
                 if q.name == c.name {
                     named = Some(pack(&q))
                 }
             }
         }
-        named.unwrap_or_default()
+        named
     }
 
     #[allow(dead_code)]
@@ -994,9 +1066,12 @@ impl Store {
 
     pub fn best(&self, s: &Song, c: usize, m: Mods) -> f64 {
         let (k, tag) = (Self::key(s, c) + "|", m.key());
-        self.set
-            .best
-            .range(k.clone()..)
+        let all = if self.set.osu_acc {
+            &self.set.best_osu
+        } else {
+            &self.set.best
+        };
+        all.range(k.clone()..)
             .take_while(|x| x.0.starts_with(&k))
             .filter(|x| x.0.split_once("|m:").map_or("", |y| y.1) == tag)
             .fold(0., |a, x| a.max(*x.1))
@@ -1019,12 +1094,71 @@ impl Store {
 
     /// The run to show as the best one. If a best has no details, the last run with the same mods stands in.
     pub fn best_run(&mut self, key: &str, m: Mods) -> Option<Record> {
-        if let Some(r) = self.run(&format!("{key}{}|best", m.tag())) {
-            return Some(r.clone());
+        let osu = self.set.osu_acc;
+        let ids = [
+            format!("{key}{}|osu", m.tag()),
+            format!("{key}{}|best", m.tag()),
+            format!("{key}|last"),
+        ];
+        let mut top: Option<Record> = None;
+        for id in &ids[if osu { 0 } else { 1 }..] {
+            if let Some(r) = self.run(id) {
+                if r.failed.is_none()
+                    && r.mods.tag() == m.tag()
+                    && top.as_ref().map_or(true, |t| r.shown(osu) > t.shown(osu))
+                {
+                    top = Some(r.clone())
+                }
+            }
+            if !osu && top.is_some() {
+                break;
+            }
         }
-        self.run(&format!("{key}|last"))
-            .filter(|r| r.failed.is_none() && r.mods.tag() == m.tag())
-            .cloned()
+        top
+    }
+
+    /// Gives every run from before osu! accuracy one, and collects the best of them.
+    fn fill_osu(&mut self) {
+        let ods: HashMap<String, (usize, usize)> = self
+            .songs
+            .iter()
+            .enumerate()
+            .flat_map(|(i, s)| (0..s.charts.len()).map(move |c| (Self::key(s, c), (i, c))))
+            .collect();
+        for e in fs::read_dir(self.dir.join("runs")).into_iter().flatten().flatten() {
+            let Some(v) = fs::read(e.path())
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            else {
+                continue;
+            };
+            let (Some(id), Some(mut r)) = (v["id"].as_str(), Record::read(&v["run"])) else {
+                continue;
+            };
+            let base = ["|last", "|best", "|osu"]
+                .iter()
+                .find_map(|x| id.strip_suffix(x))
+                .unwrap_or(id);
+            let k = base.split("|m:").next().unwrap().to_string();
+            if r.osu < 0. {
+                let od = ods
+                    .get(&k)
+                    .map_or(8., |&(i, c)| self.od(&self.songs[i], &self.songs[i].charts[c]));
+                r.osu = r.old_osu(od);
+                self.put_run(id.into(), r.clone())
+            }
+            if r.failed.is_none() {
+                let id = format!(
+                    "{k}|{}|{}{}{}",
+                    r.rate,
+                    r.judge,
+                    if r.rel { "|rel" } else { "" },
+                    r.mods.tag()
+                );
+                let b = self.set.best_osu.entry(id).or_insert(0.);
+                *b = b.max(down3(r.osu))
+            }
+        }
     }
 
     fn put_run(&mut self, id: String, r: Record) {
@@ -1052,16 +1186,29 @@ impl Store {
         );
         let new = r.p > *self.set.best.get(&id).unwrap_or(&0.);
         if new {
-            self.set.best.insert(id, (r.p * 1000.).round() / 1000.);
+            self.set.best.insert(id.clone(), (r.p * 1000.).round() / 1000.);
         }
-        let b = k + &r.mods.tag() + "|best";
+        let base = k + &r.mods.tag();
+        let b = format!("{base}|best");
         let old = self.run(&b).map(|x| x.p);
         if old.map_or(true, |o| r.p >= o) {
             // an old best without details never stands in the way
             self.put_run(b, r.clone())
         }
+        let new_osu = r.osu > *self.set.best_osu.get(&id).unwrap_or(&-1.);
+        if new_osu {
+            self.set.best_osu.insert(id, down3(r.osu));
+        }
+        let b = format!("{base}|osu");
+        if self.run(&b).map_or(true, |x| r.osu >= x.osu) {
+            self.put_run(b, r.clone())
+        }
         self.save();
-        new
+        if self.set.osu_acc {
+            new_osu
+        } else {
+            new
+        }
     }
     // ---- backup
     /// Adds what is missing. Yours wins when both have something, except settings, which are the point of loading them.
@@ -1279,6 +1426,12 @@ impl Store {
                     self.put_run(id, x)
                 }
             }
+            if let Some(x) = Record::read(&r["osu"]) {
+                let id = format!("{base}|osu");
+                if self.run(&id).map_or(true, |o| x.osu > o.osu) {
+                    self.put_run(id, x)
+                }
+            }
             if let Some(x) = Record::read(&r["best"]) {
                 let id = base + "|best";
                 if self.run(&id).map_or(true, |o| x.p > o.p) {
@@ -1291,6 +1444,7 @@ impl Store {
             self.set.read(&book["settings"]);
             self.set.video = v
         }
+        self.fill_osu();
         self.load_skins();
         self.save();
         let many = |n: usize, w: &str| (n > 0).then(|| format!("{n} {w}{}", if n == 1 { "" } else { "s" }));

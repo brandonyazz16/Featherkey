@@ -37,3 +37,135 @@ fn details_are_kept() {
         s = t
     }
 }
+
+/// A plain second version of osu!mania's rules, written from the wiki, against the game's own count.
+#[test]
+fn osu_accuracy() {
+    use featherkey::{
+        chart::{Chart, Note, Song, Tempo},
+        game::*,
+    };
+    let (mut seed, mut runs) = (7u64, 0);
+    let mut rnd = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for od in [0., 5., 7.3, 8., 10.] {
+        for rel in [false, true] {
+            for rate in [1., 1.5] {
+                for judge in [4, 7] {
+                    let notes: Vec<Note> = (0..400)
+                        .map(|i| {
+                            let t = 2. + i as f64 * 3.;
+                            Note {
+                                t,
+                                lane: i % 4,
+                                end: if i % 3 == 0 { t + 0.5 * rate } else { 0. },
+                            }
+                        })
+                        .collect();
+                    let c = Chart {
+                        keys: 4,
+                        name: "x".into(),
+                        notes: notes.clone(),
+                        tempo: None,
+                        mine: false,
+                    };
+                    let s = Song {
+                        tempo: vec![Tempo {
+                            at: 0.,
+                            bpm: 60.,
+                            beat: 0.,
+                        }],
+                        ..Default::default()
+                    };
+                    let mut r = Run::new(
+                        &s,
+                        &c,
+                        false,
+                        rate,
+                        judge,
+                        rel,
+                        Mods::default(),
+                        1,
+                        &Extras {
+                            od: Some(od),
+                            ..Default::default()
+                        },
+                    );
+                    let w = [16., 64. - 3. * od, 97. - 3. * od, 127. - 3. * od, 151. - 3. * od].map(|x: f64| x.floor());
+                    let mut pts = 0.;
+                    for n in &notes {
+                        let miss = rnd() < 0.05;
+                        let h = ((rnd() - 0.5) * 320.).trunc() + 0.2;
+                        let e = h.abs().round();
+                        let one = if miss {
+                            0.
+                        } else if e <= w[1] {
+                            300.
+                        } else if e <= w[2] {
+                            200.
+                        } else if e <= w[3] {
+                            100.
+                        } else if h < 0. && e <= w[4] {
+                            50.
+                        } else {
+                            0.
+                        };
+                        r.update(n.t - 0.4 * rate);
+                        if miss {
+                            r.update(n.t + n.end.max(0.) - if n.end > 0. { n.t } else { 0. } + 0.4 * rate);
+                            continue;
+                        }
+                        r.press(n.lane, n.t + h / 1000. * rate);
+                        if n.end == 0. {
+                            pts += one;
+                            r.update(n.t + 0.2 * rate);
+                            r.release(n.lane, n.t + 0.2 * rate);
+                            continue;
+                        }
+                        r.update(n.t + 0.2 * rate);
+                        if !rel {
+                            if rnd() < 0.2 {
+                                r.release(n.lane, n.t + 0.2 * rate);
+                                r.update(n.t + 0.47 * rate)
+                            } else {
+                                pts += one;
+                                r.update(n.end + 0.01);
+                                r.release(n.lane, n.end + 0.02)
+                            }
+                            continue;
+                        }
+                        let d = ((rnd() - 0.5) * 300.).trunc() + 0.2;
+                        let t = d.abs().round();
+                        r.update(n.end + d.min(0.) / 1000. * rate);
+                        r.release(n.lane, n.end + d / 1000. * rate);
+                        let b = e + t;
+                        pts += if d < 0. && t > w[4] {
+                            0.
+                        } else if e <= 16. * 1.2 && b <= 16. * 2.4 || e <= w[1] * 1.1 && b <= w[1] * 2.2 {
+                            300.
+                        } else if e <= w[2] && b <= w[2] * 2. {
+                            200.
+                        } else if e <= w[3] && b <= w[3] * 2. {
+                            100.
+                        } else {
+                            50.
+                        };
+                    }
+                    r.update(1500.);
+                    let want = pts / (400. * 300.) * 100.;
+                    assert!(
+                        (r.osu() - want).abs() < 1e-6,
+                        "od {od} rel {rel} rate {rate} judge {judge}: {} should be {want}",
+                        r.osu()
+                    );
+                    runs += 1;
+                }
+            }
+        }
+    }
+    println!("{runs} runs the same");
+}

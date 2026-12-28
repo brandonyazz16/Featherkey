@@ -48,6 +48,7 @@ pub struct Read1 {
     pub bpm: Vec<Tempo>,
     pub sv: Vec<(f64, f64)>,
     pub mines: Vec<(f64, i64)>,
+    pub od: Option<f64>,
 }
 
 #[derive(Default, Debug)]
@@ -336,6 +337,11 @@ pub fn read_osu(t: &str) -> Found {
             sv: scroll_of(&red, &green, last, false),
             bpm: red,
             mines: vec![],
+            od: g(&kv, "OverallDifficulty")
+                .trim()
+                .parse()
+                .ok()
+                .map(|x: f64| x.clamp(0., 10.)),
         }],
         skip: vec![],
     }
@@ -445,6 +451,7 @@ pub fn read_qua(t: &str) -> Found {
                 .collect(),
             sv: scroll_of(&red, &green, last, plain),
             bpm: red,
+            od: None,
         }],
         skip: vec![],
     }
@@ -766,6 +773,7 @@ pub fn read_sm(t: &str) -> Found {
             mines,
             sv: ck.scroll(last),
             bpm: ck.bpm.clone(),
+            od: None,
         })
     }
     let or = |a: &str, b: &str| {

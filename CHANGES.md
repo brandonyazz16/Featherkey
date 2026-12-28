@@ -1,3 +1,8 @@
+## 1.0.6
+osu! accuracy, in Settings, Gameplay. It uses osu!mania's own windows and the chart's OD, with osu! grades. Runs you already have get it too.
+Settings has tabs now.
+Space skips the intro when the first note is more than 4 seconds away.
+
 ## 1.0.5
 While you play, only your play keys, Esc, F3 and F4 do anything. The restart key, the arrows and F11 are off until you pause or finish.
 New in Settings, Keys: block the Windows key while you play. It is off unless you turn it on.

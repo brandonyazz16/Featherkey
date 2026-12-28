@@ -196,6 +196,7 @@ impl Core {
             7,
             &Extras::default(),
         );
+        run.osu_on = st.set.osu_acc;
         let from = if run.end > 30. {
             20f64.max(run.start - 1.)
         } else {

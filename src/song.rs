@@ -997,6 +997,7 @@ impl Core {
             1,
             &Extras::default(),
         );
+        run.osu_on = st.set.osu_acc;
         run.skip_to(at);
         let rate = run.rate;
         run.now = at - 1.5 * rate;

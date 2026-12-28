@@ -140,6 +140,7 @@ pub struct Mine {
 pub struct Extras {
     pub sv: Vec<(f64, f64)>,
     pub mines: Vec<(f64, usize)>,
+    pub od: Option<f64>,
 }
 
 /// Distance travelled at any time, when the scroll speed changes.
@@ -215,7 +216,72 @@ impl Windows {
     }
 }
 
+/// osu!mania's accuracy (ScoreV1): 300, 200, 100, 50 or nothing for each note, from the chart's overall difficulty.
+fn osu_win(od: f64) -> [f64; 5] {
+    [
+        16.,
+        (64. - 3. * od).floor(),
+        (97. - 3. * od).floor(),
+        (127. - 3. * od).floor(),
+        (151. - 3. * od).floor(),
+    ]
+}
+
+pub fn osu_note(d: f64, od: f64) -> f64 {
+    let (e, w) = ((d.abs() * 1000.).round(), osu_win(od));
+    if e <= w[1].max(w[0]) {
+        300.
+    } else if e <= w[2] {
+        200.
+    } else if e <= w[3] {
+        100.
+    } else if e <= w[4] && d < 0. {
+        50.
+    } else {
+        0.
+    }
+}
+
+/// A hold in osu! gets one judgement, from the press and the release together.
+pub fn osu_hold(head: f64, tail: f64, od: f64) -> f64 {
+    let (h, t, w) = ((head.abs() * 1000.).round(), (tail.abs() * 1000.).round(), osu_win(od));
+    if tail < 0. && t > w[4] {
+        return 0.;
+    }
+    let both = h + t;
+    if (h <= w[0] * 1.2 && both <= w[0] * 2.4) || (h <= w[1] * 1.1 && both <= w[1] * 2.2) {
+        300.
+    } else if h <= w[2] && both <= w[2] * 2. {
+        200.
+    } else if h <= w[3] && both <= w[3] * 2. {
+        100.
+    } else {
+        50.
+    }
+}
+
+pub fn osu_grade(p: f64) -> &'static str {
+    if p >= 100. - 1e-9 {
+        "SS"
+    } else if p >= 95. {
+        "S"
+    } else if p >= 90. {
+        "A"
+    } else if p >= 80. {
+        "B"
+    } else if p >= 70. {
+        "C"
+    } else {
+        "D"
+    }
+}
+
 pub struct Run {
+    pub osu_on: bool,
+    pub od: f64,
+    osu_pts: f64,
+    osu_n: u32,
+    grip: Vec<f64>, // osu!'s own count. grip: the head of the hold in each lane
     pub lanes: Vec<Vec<Live>>,
     pub head: Vec<usize>,
     pub down: Vec<bool>,
@@ -339,6 +405,11 @@ impl Run {
         let end = lanes.iter().flatten().fold(0f64, |a, n| a.max(n.t).max(n.end));
         let start = lanes.iter().flatten().fold(f64::MAX, |a, n| a.min(n.t));
         Run {
+            osu_on: false,
+            od: extra.od.unwrap_or(8.),
+            osu_pts: 0.,
+            osu_n: 0,
+            grip: vec![0.; k],
             head: vec![0; k],
             down: vec![false; k],
             up: vec![-9.; k],
@@ -376,7 +447,29 @@ impl Run {
         }
     }
 
+    /// The accuracy picked in Settings.
     pub fn percent(&self) -> f64 {
+        if self.osu_on {
+            self.osu()
+        } else {
+            self.wife()
+        }
+    }
+
+    pub fn osu(&self) -> f64 {
+        if self.osu_n == 0 {
+            100.
+        } else {
+            (self.osu_pts / (self.osu_n as f64 * 300.) * 100.).clamp(0., 100.)
+        }
+    }
+
+    fn osu_add(&mut self, v: f64) {
+        self.osu_pts += v;
+        self.osu_n += 1
+    }
+
+    pub fn wife(&self) -> f64 {
         if self.judged == 0 {
             100.
         } else {
@@ -487,6 +580,13 @@ impl Run {
         let d = (now - self.lanes[c][i].t) / self.rate;
         let j = self.w.grade(d);
         self.score(j, d, now, false);
+        if self.rel && self.lanes[c][i].end > 0. {
+            self.grip[c] = d
+        } else {
+            let v = osu_note(d, self.od);
+            self.osu_add(v);
+            self.grip[c] = v
+        }
         let n = &mut self.lanes[c][i];
         n.state = if n.end > 0. { State::Holding } else { State::Done };
         n.life = 1.;
@@ -513,11 +613,14 @@ impl Run {
             self.lanes[c][i].state = State::Dropped;
             self.drop_hold();
             self.score(5, 0., now, true);
+            self.osu_add(0.);
             return;
         }
         let j = self.w.grade(d);
         self.lanes[c][i].state = State::Done;
-        self.score(j, d, now, true)
+        self.score(j, d, now, true);
+        let v = osu_hold(self.grip[c], d * 1.5, self.od);
+        self.osu_add(v)
     }
 
     pub fn update(&mut self, now: f64) {
@@ -555,6 +658,7 @@ impl Run {
                 if n.state == State::Waiting && (now - n.t) / self.rate > self.w.win[4] {
                     self.lanes[c][i].state = State::Missed;
                     self.score(5, 0., now, false);
+                    self.osu_add(0.);
                     if n.end > 0. {
                         self.drop_hold();
                         if self.rel {
@@ -586,10 +690,12 @@ impl Run {
                             self.hold_fx[c] = false;
                             self.drop_hold();
                             if self.rel {
-                                self.score(5, 0., now, true)
+                                self.score(5, 0., now, true);
+                                self.osu_add(0.)
                             } else {
                                 self.pts -= 4.5;
-                                self.combo = 0
+                                self.combo = 0;
+                                self.osu_pts -= self.grip[c]
                             }
                         }
                     } // a quarter second to grab it again
@@ -626,6 +732,8 @@ impl Run {
         self.hold_fx.fill(false);
         self.counts = [0; 6];
         self.pts = 0.;
+        self.osu_pts = 0.;
+        self.osu_n = 0;
         self.judged = 0;
         self.combo = 0;
         self.hits.clear();
