@@ -3,7 +3,10 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use parking_lot::Mutex;
 use std::{
     io::Cursor,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -239,13 +242,14 @@ struct Mix {
     extra: Vec<(Arc<Pcm>, f64)>,
     clicks: Vec<(f64, u8)>,
     sounds: Vec<Arc<Pcm>>,
+    moved: bool,
+    beat: Instant,
+    out: f64,
+    device: String,
 }
 
 pub struct Audio {
     mix: Arc<Mutex<Mix>>,
-    _stream: Option<cpal::Stream>,
-    pub device: String,
-    pub rate: u32,
     off: Option<f64>,
     seen: Option<Instant>,
     settle: Instant,
@@ -253,8 +257,115 @@ pub struct Audio {
     serial: u64,
 }
 
+/// Which output the sound goes to, when it last asked for sound, and whether it broke.
+struct Line {
+    _stream: cpal::Stream,
+    name: String,
+    broke: Arc<AtomicBool>,
+    opened: Instant,
+}
+
+fn default_name() -> Option<String> {
+    cpal::default_host().default_output_device().and_then(|d| d.name().ok())
+}
+
+fn open(mix: &Arc<Mutex<Mix>>) -> Option<Line> {
+    let d = cpal::default_host().default_output_device()?;
+    let c = d.default_output_config().ok()?;
+    let name = d.name().unwrap_or("Sound device".into());
+    let (ch, rate) = (c.channels() as usize, c.sample_rate().0 as f64);
+    let conf: cpal::StreamConfig = c.config();
+    let (own, broke) = (mix.clone(), Arc::new(AtomicBool::new(false)));
+    let bad = broke.clone();
+    // 32-bit float is what Windows mixes in; anything else goes through the same path
+    let s = d
+        .build_output_stream(
+            &conf,
+            move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                let t = info.timestamp();
+                fill(
+                    &own,
+                    out,
+                    ch,
+                    rate,
+                    Instant::now(),
+                    t.playback.duration_since(&t.callback).unwrap_or_default(),
+                )
+            },
+            move |_| bad.store(true, Ordering::Relaxed),
+            None,
+        )
+        .ok()?;
+    {
+        let mut m = mix.lock();
+        m.moved = true;
+        m.beat = Instant::now();
+        m.out = rate
+    }
+    s.play().ok()?;
+    Some(Line {
+        _stream: s,
+        name,
+        broke,
+        opened: Instant::now(),
+    })
+}
+
+/// Whether the sound has to be opened again: it broke, Windows moved to another output, or it stopped asking for sound.
+fn lost(broke: bool, now_on: Option<&str>, name: &str, silent: Duration) -> bool {
+    broke || now_on.map_or(false, |n| n != name) || silent > Duration::from_millis(1500)
+}
+
+/// Keeps the sound going for as long as the game runs. With no output at all, the song still moves on in silence.
+fn keep(mix: Arc<Mutex<Mix>>, ready: std::sync::mpsc::Sender<()>) {
+    let tell = |l: &Option<Line>| mix.lock().device = l.as_ref().map_or("No sound device".into(), |l| l.name.clone());
+    let mut line = open(&mix);
+    tell(&line);
+    let _ = ready.send(());
+    let mut looked = Instant::now();
+    let mut next = Instant::now();
+    let mut out = vec![0f32; 960];
+    loop {
+        if Arc::strong_count(&mix) == 1 + line.is_some() as usize {
+            return;
+        }
+        if let Some(l) = &line {
+            std::thread::sleep(Duration::from_millis(100));
+            let look = looked.elapsed() > Duration::from_millis(500);
+            if look {
+                looked = Instant::now()
+            }
+            let on = if look { default_name() } else { None };
+            let silent = mix.lock().beat.max(l.opened).elapsed();
+            if lost(l.broke.load(Ordering::Relaxed), on.as_deref(), &l.name, silent) {
+                drop(line.take());
+                line = open(&mix);
+                tell(&line);
+                looked = Instant::now();
+                next = looked;
+                if line.is_none() {
+                    mix.lock().moved = true
+                }
+            }
+        } else {
+            fill(&mix, &mut out, 2, 48000., next, Duration::from_millis(10));
+            next += Duration::from_millis(10);
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            if looked.elapsed() > Duration::from_millis(1000) {
+                line = open(&mix);
+                looked = Instant::now();
+                next = looked;
+                if line.is_some() {
+                    tell(&line)
+                }
+            }
+        }
+    }
+}
+
 impl Audio {
     pub fn new(vol: f32) -> Audio {
+        let now = Instant::now();
         let mix = Arc::new(Mutex::new(Mix {
             song: None,
             pos: 0.,
@@ -287,70 +398,29 @@ impl Audio {
                     })
                 })
                 .collect(),
+            moved: false,
+            beat: now,
+            out: 48000.,
+            device: String::new(),
         }));
-        let now = Instant::now();
-        let mut a = Audio {
-            mix: mix.clone(),
-            _stream: None,
-            device: "No sound device".into(),
-            rate: 48000,
+        let (tx, rx) = std::sync::mpsc::channel();
+        let own = mix.clone();
+        std::thread::spawn(move || keep(own, tx));
+        let _ = rx.recv_timeout(Duration::from_secs(5));
+        Audio {
+            mix,
             off: None,
             seen: None,
             settle: now,
             zero: now,
             serial: 0,
-        };
-        if !a.connect(&mix) {
-            a.device = "No sound device".into();
-            std::thread::spawn(move || {
-                let mut next = Instant::now();
-                let mut out = vec![0f32; 960];
-                loop {
-                    fill(&mix, &mut out, 2, 48000., next, Duration::from_millis(10));
-                    next += Duration::from_millis(10);
-                    std::thread::sleep(next.saturating_duration_since(Instant::now()))
-                }
-            });
         }
-        a
     }
 
-    fn connect(&mut self, mix: &Arc<Mutex<Mix>>) -> bool {
-        let a = self;
-        let own = mix.clone();
-        let host = cpal::default_host();
-        let Some(d) = host.default_output_device() else {
-            return false;
-        };
-        let Ok(c) = d.default_output_config() else { return false };
-        a.device = d.name().unwrap_or("Sound device".into());
-        a.rate = c.sample_rate().0;
-        let (ch, rate) = (c.channels() as usize, c.sample_rate().0 as f64);
-        let conf: cpal::StreamConfig = c.config();
-        // 32-bit float is what Windows mixes in; anything else goes through the same path
-        let s = d.build_output_stream(
-            &conf,
-            move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
-                let t = info.timestamp();
-                fill(
-                    &own,
-                    out,
-                    ch,
-                    rate,
-                    Instant::now(),
-                    t.playback.duration_since(&t.callback).unwrap_or_default(),
-                )
-            },
-            |e| eprintln!("sound: {e}"),
-            None,
-        );
-        if let Ok(s) = s {
-            if s.play().is_ok() {
-                a._stream = Some(s);
-                return true;
-            }
-        }
-        false
+    /// The output in use and its sample rate, for the readout.
+    pub fn device(&self) -> (String, u32) {
+        let m = self.mix.lock();
+        (m.device.clone(), m.out as u32)
     }
 
     pub fn volume(&self, v: f32) {
@@ -369,7 +439,9 @@ impl Audio {
         m.anchor = None;
         m.gain = if fade > 0. { 0. } else { 1. };
         m.want = 1.;
-        m.step = 1. / (fade.max(0.005) * self.rate as f32);
+        m.extra.clear();
+        m.moved = false;
+        m.step = 1. / (fade.max(0.005) * m.out as f32);
         self.serial = m.serial;
         drop(m);
         self.off = None;
@@ -438,11 +510,19 @@ fn fill(mix: &Mutex<Mix>, out: &mut [f32], ch: usize, rate: f64, now: Instant, w
     let frames = out.len() / ch.max(1);
     m.delay = m.delay * 0.95 + wait.as_secs_f64() * 0.05;
     m.block = frames;
+    m.beat = now;
     out.fill(0.);
     if !m.on {
         return;
     }
     let Some(song) = m.song.clone() else { return };
+    // on a new output, the song carries on from where it would have been by now
+    if std::mem::take(&mut m.moved) {
+        if let Some(a) = m.anchor.as_ref().filter(|a| a.serial == m.serial) {
+            let gone = (now + wait).saturating_duration_since(a.heard).as_secs_f64();
+            m.pos = (a.pos + gone * a.speed) * song.rate
+        }
+    }
     m.anchor = Some(Anchor {
         heard: now + wait,
         pos: m.pos / song.rate,
@@ -550,6 +630,10 @@ mod tests {
                 extra: vec![],
                 clicks: vec![],
                 sounds: vec![],
+                moved: false,
+                beat: Instant::now(),
+                out: 48000.,
+                device: String::new(),
             });
             let mut all = vec![];
             let t = Instant::now();
@@ -582,5 +666,66 @@ mod tests {
                 assert!((pos - ((heard - 0.02) - 0.1) * speed).abs() < 1e-6, "clock")
             }
         }
+    }
+
+    #[test]
+    fn a_new_output_carries_on_in_time() {
+        let pcm = Arc::new(Pcm {
+            rate: 44100.,
+            data: vec![[0.5; 2]; 44100 * 20],
+        });
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        for speed in [0.5, 1., 1.45] {
+            let m = Mutex::new(Mix {
+                song: Some(pcm.clone()),
+                pos: 0.,
+                speed,
+                gain: 1.,
+                want: 1.,
+                step: 1.,
+                vol: 1.,
+                on: true,
+                serial: 1,
+                anchor: None,
+                delay: 0.,
+                block: 0,
+                quiet: 0.,
+                extra: vec![],
+                clicks: vec![],
+                sounds: vec![],
+                moved: false,
+                beat: t,
+                out: 48000.,
+                device: String::new(),
+            });
+            let mut b = vec![0f32; 960];
+            for i in 0..50 {
+                fill(&m, &mut b, 2, 48000., t + ms(10 * i), ms(20))
+            }
+            m.lock().moved = true;
+            // 700 ms with no sound at all, then another output with its own rate, channels and delay
+            let mut c = vec![0f32; 441 * 6];
+            fill(&m, &mut c, 6, 44100., t + ms(1200), ms(50));
+            let a = m.lock();
+            let a = a.anchor.as_ref().unwrap();
+            let heard = a.heard.duration_since(t).as_secs_f64();
+            assert!(
+                (a.pos - (heard - 0.02) * speed).abs() < 1e-3,
+                "{speed}: {} at {heard}",
+                a.pos
+            );
+            assert!(c[600..].chunks(6).all(|f| f[0].abs() > 0.4), "sound is back");
+        }
+    }
+
+    #[test]
+    fn knows_when_the_output_is_gone() {
+        let ms = Duration::from_millis;
+        assert!(!lost(false, None, "A", ms(20)));
+        assert!(!lost(false, Some("A"), "A", ms(20)));
+        assert!(lost(false, Some("B"), "A", ms(20)));
+        assert!(lost(true, Some("A"), "A", ms(20)));
+        assert!(lost(false, Some("A"), "A", ms(1600)));
     }
 }

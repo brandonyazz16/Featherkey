@@ -1,3 +1,8 @@
+## 1.0.3
+The sound follows Windows when you switch headphones or speakers, or when the output drops out. Before, the game went silent until a restart.
+While K has the music paused, a sign says so. Click it or press K to play again.
+K no longer pauses the music right after a song ends, when it was only a late key press.
+
 ## 1.0.2
 The text in the game is rewritten by HXDgmd.
 

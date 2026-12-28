@@ -234,6 +234,7 @@ struct Core {
     hard: HashMap<String, f64>,
     left_at: Option<f64>,
     hushed: Option<f64>,
+    done_at: Instant,
     song_id: Option<String>,
     back: Option<Shown>,
     card: Option<Shown>,
@@ -414,6 +415,7 @@ impl Core {
             hard: HashMap::new(),
             left_at: None,
             hushed: None,
+            done_at: now,
             song_id: None,
             back: None,
             card: None,
@@ -1261,6 +1263,7 @@ impl Core {
             self.store.as_mut().unwrap().finish(s, c, &rec)
         };
         self.result = Some((rec, new, r.auto));
+        self.done_at = Instant::now();
         self.scene = Scene::Done
     }
 
@@ -1410,7 +1413,7 @@ impl Core {
                 _ => {}
             },
             Scene::Done => match name {
-                "KeyK" if !again => self.hush(),
+                "KeyK" if !again && self.done_at.elapsed() > Duration::from_millis(1500) => self.hush(),
                 "Escape" if !again => self.menu(),
                 "Backquote" | "Enter" if !again => {
                     let a = self.result.as_ref().map_or(false, |r| r.2);
@@ -2044,6 +2047,9 @@ impl Core {
             Scene::Edit => self.edit_screen(p, dt),
             Scene::Compose => self.compose_screen(p, dt),
         }
+        if matches!(self.scene, Scene::Menu | Scene::Edit | Scene::Done) {
+            self.notes_on_top(p)
+        }
         self.peek_card(p);
         if let Some((x, y, a, b, c)) = away {
             let u = &mut self.ui;
@@ -2131,6 +2137,57 @@ impl Core {
             } else if self.ui.button(p, x, y + 170., 320., 48., "Back to menu", false) {
                 self.menu()
             }
+        }
+    }
+
+    /// A short message, or the sign that K has the music paused.
+    fn notes_on_top(&mut self, p: &mut Pen) {
+        let (w, h) = (p.width(), p.height());
+        if let Some((t, at)) = self.toast.clone() {
+            // what the last import did
+            let tw = 620f32.min(w - 60.);
+            let l = p.wrap(&t, tw - 40., 16., false);
+            let th = l.len() as f32 * 23. + 30.;
+            let (x, y) = ((w - tw) / 2., h - th - 24.);
+            let left = 5. + t.len() as f32 / 18. - at.elapsed().as_secs_f32();
+            if left <= 0. || self.ui.click(x, y, tw, th) {
+                self.toast = None
+            } else {
+                p.fade = (left * 3.).min(1.);
+                p.round(x, y, tw, th, 10., MID);
+                p.outline(x, y, tw, th, 10., 1., grey(120));
+                for (i, s) in l.iter().enumerate() {
+                    p.text(s, x + 20., y + 26. + i as f32 * 23., 16., false, WHITE, Align::Left)
+                }
+                p.fade = 1.
+            }
+        } else if self.hushed.is_some()
+            && (self.popup == Popup::None && self.scene == Scene::Menu
+                || matches!(self.scene, Scene::Edit | Scene::Done))
+        {
+            // so silence always has a reason you can see
+            let (tw, th) = (166., 34.);
+            let (x, y) = if self.scene == Scene::Menu {
+                (w - 336. - tw - 14., 11.)
+            } else if self.scene == Scene::Edit {
+                (14., h - th - 32.)
+            } else {
+                ((w - tw) / 2., h - th - 10.)
+            };
+            if self.ui.click(x, y, tw, th) {
+                self.hush()
+            }
+            p.round(x, y, tw, th, 8., MID);
+            p.outline(x, y, tw, th, 8., 1., grey(120));
+            p.text(
+                "Music paused (K)",
+                x + tw / 2.,
+                y + th / 2.,
+                15.,
+                false,
+                WHITE,
+                Align::Center,
+            )
         }
     }
 
@@ -2273,25 +2330,6 @@ impl Core {
             Popup::More => self.more_box(p),
             Popup::Skins => self.skins_box(p),
             Popup::Forge => self.forge_box(p),
-        }
-        if let Some((t, at)) = self.toast.clone() {
-            // what the last import did
-            let tw = 620f32.min(w - 60.);
-            let l = p.wrap(&t, tw - 40., 16., false);
-            let th = l.len() as f32 * 23. + 30.;
-            let (x, y) = ((w - tw) / 2., h - th - 24.);
-            let left = 5. + t.len() as f32 / 18. - at.elapsed().as_secs_f32();
-            if left <= 0. || self.ui.click(x, y, tw, th) {
-                self.toast = None
-            } else {
-                p.fade = (left * 3.).min(1.);
-                p.round(x, y, tw, th, 10., MID);
-                p.outline(x, y, tw, th, 10., 1., grey(120));
-                for (i, s) in l.iter().enumerate() {
-                    p.text(s, x + 20., y + 26. + i as f32 * 23., 16., false, WHITE, Align::Left)
-                }
-                p.fade = 1.
-            }
         }
     }
 
@@ -4019,7 +4057,7 @@ impl Core {
                         yy += 122.;
                         let (d, b) = self.audio.delay();
                         for t in [
-                            format!("Sound device: {}, {} Hz", self.audio.device, self.audio.rate),
+                            format!("Sound device: {}, {} Hz", self.audio.device().0, self.audio.device().1),
                             format!("Sound delay: {:.1} ms, in blocks of {b}", d * 1000.),
                         ] {
                             p.text_in(&t, ix, yy + 8., iw, 14., false, SOFT);
