@@ -1,5 +1,5 @@
 # Featherkey
-A Hyper-performant 4k - 6k rhythm
+A Hyper-performant 4k - 6k rhythm that has support for osu!, Etterna, Quaver.
 
 Features:
 
