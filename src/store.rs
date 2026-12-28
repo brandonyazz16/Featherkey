@@ -919,7 +919,7 @@ impl Store {
     /// Your own background for a song.
     pub fn set_back(&self, id: &str, b: &[u8]) -> Result<(), String> {
         if !crate::art::fine(b) {
-            return Err("I can't read that picture. PNG, JPG and BMP work.".into());
+            return Err("Only PNG, JPG and BMP are supported.".into());
         }
         put(&self.song_dir(id).join("back"), b).map_err(|e| e.to_string())
     }
@@ -1291,7 +1291,7 @@ impl Store {
         .flatten()
         .collect();
         Ok(if did.is_empty() {
-            "You already have everything in there.".into()
+            "You have everything already.".into()
         } else {
             format!(
                 "Loaded {}.{}",

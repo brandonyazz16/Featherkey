@@ -696,7 +696,7 @@ impl Core {
             self.news.0.clone(),
         );
         if pick.is_empty() {
-            self.make.err = "Pick a skin for at least one part.".into();
+            self.make.err = "One asset is required.".into();
             return;
         }
         self.close();
@@ -718,7 +718,7 @@ impl Core {
                 }
                 self.make.name.clear();
                 self.save();
-                format!("{name} is ready and in use. Customize lets you swap single pictures.")
+                format!("{name} is in use. You can choose single pictures in Customize.")
             }
             Err(e) => format!("Could not make the skin. {e}"),
         };
@@ -756,7 +756,7 @@ impl Core {
         let n = gone.len();
         if n == 0 {
             self.toast = Some((
-                "Could not delete that. Is the folder open somewhere?".into(),
+                "Could not delete that. Check for open instances of the folder.".into(),
                 Instant::now(),
             ));
             return;

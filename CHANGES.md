@@ -1,3 +1,6 @@
+## 1.0.2
+The text in the game is rewritten by HXDgmd.
+
 ## 1.0.1
 The difficulty is the big number now, and the one in the chart list. Notes per second moved next to the chords.
 

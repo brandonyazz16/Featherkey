@@ -2828,7 +2828,7 @@ impl Core {
         } else if b > 0. {
             format!("Best {b:.2}% {}", grade(b))
         } else if set.mods != Mods::default() {
-            "Not played with these mods yet".into()
+            "Have not played with these mods yet".into()
         } else {
             "Not played yet".into()
         };
@@ -2980,14 +2980,11 @@ impl Core {
         let r = self.store.as_mut().unwrap().run(&id).cloned();
         let Some(r) = r else {
             let t = if b == 0. {
-                "Play this chart and your run shows up here.".to_string()
+                "Your run shows up here.".to_string()
             } else if set.best_tab {
-                format!(
-                    "Your best is {b:.2}% {}, but its details were never saved. Beat it and they show up here.",
-                    grade(b)
-                )
+                format!("Your best is {b:.2}% {}, but its details were never saved. Beat it again, then the details will show up.", grade(b))
             } else {
-                "Your next run shows up here.".into()
+                "Your next run is here.".into()
             };
             p.text_in(&t, x, y + 66., w, 16., false, soft);
             return;
@@ -3579,7 +3576,7 @@ impl Core {
                             yy + 62.,
                             cw,
                             "Timed hold releases",
-                            "Letting go of a hold is judged too",
+                            "Release hold judgments like osu!",
                             s.rel,
                         ) {
                             self.set().rel = !s.rel
@@ -3587,7 +3584,7 @@ impl Core {
                         yy += 132.;
                         p.text("Difficulty number", ix, yy, 16., false, WHITE, Align::Left);
                         p.text(
-                            "Etterna is for 4K. Other key counts show stars.",
+                            "Etterna score is 4K only, others use osu! stars",
                             ix + iw,
                             yy,
                             14.,
@@ -3737,8 +3734,8 @@ impl Core {
                             ix,
                             yy,
                             cw,
-                            "Song picture across the whole menu",
-                            "Off keeps it behind the title",
+                            "Picture across the whole menu",
+                            "Disabling it keeps it behind the title",
                             s.back_wide,
                         ) {
                             self.set().back_wide = !s.back_wide;
@@ -3751,8 +3748,8 @@ impl Core {
                                 ix,
                                 yy,
                                 cw,
-                                "Same hold ends in every skin",
-                                "Off draws hold ends where the skin put them",
+                                "Makes every skin's LNs the same length",
+                                "Off puts the LNs where the original file put them",
                                 s.even,
                             ) {
                                 self.set().even = !s.even;
@@ -3760,7 +3757,7 @@ impl Core {
                             }
                             if self
                                 .ui
-                                .button(p, x2, yy + 2., cw, 42., "Back to the skin's own layout", false)
+                                .button(p, x2, yy + 2., cw, 42., "Skin's original file config", false)
                             {
                                 if let Some((id, k)) = self.skin_for.clone() {
                                     if let Some(b) = self.st().skins.iter().find(|s| s.id == id).map(|s| s.look(k)) {
@@ -3785,7 +3782,7 @@ impl Core {
                                 yy,
                                 cw,
                                 "Line up notes and receptors",
-                                "Fixes skins where they do not match",
+                                "Fixes skins where they're broken",
                                 s.fit,
                             ) {
                                 self.set().fit = !s.fit;
@@ -3942,7 +3939,7 @@ impl Core {
                                 if v.vulkan != self.info[1].eq_ignore_ascii_case("vulkan") {
                                     "Restart Featherkey to switch"
                                 } else {
-                                    "Off uses DirectX 12. Try it if you see flicker"
+                                    "Off uses DirectX 12. Enable if you see flickering"
                                 },
                                 v.vulkan,
                             )
@@ -3993,7 +3990,7 @@ impl Core {
                             yy + 62.,
                             cw,
                             "Play songs in the menu",
-                            "Starts at the good part when you pick a song",
+                            "Starts at the \"hype\" part of a song",
                             s.menu_song,
                         ) {
                             self.set().menu_song = !s.menu_song;
@@ -4032,7 +4029,7 @@ impl Core {
                     }
                     5 => {
                         p.text(
-                            "Click a key, then press the new one.",
+                            "Click, then press a new key.",
                             ix,
                             yy + 8.,
                             15.,
@@ -4064,7 +4061,7 @@ impl Core {
                     }
                     6 => {
                         p.text_in(
-                            "Songs and skins from osu!, Quaver and Etterna, or a Featherkey backup.",
+                            "Loads songs, skins or a Featherkey backup.",
                             ix,
                             yy + 8.,
                             iw,
@@ -4078,15 +4075,7 @@ impl Core {
                         if self.ui.button(p, x2, yy + 28., cw, 46., "Add a folder", false) {
                             self.browse_folder()
                         }
-                        p.text_in(
-                            "Or drop them on this window. Takes .osz, .qp, .osk, .zip, .7z and folders.",
-                            ix,
-                            yy + 94.,
-                            iw,
-                            14.,
-                            false,
-                            SOFT,
-                        );
+                        p.text_in("Drop these supported files to load songs and skins: .osz, .qp, .osk, .zip, .7z and folders.", ix, yy + 94., iw, 14., false, SOFT);
                         yy += 126.;
                         p.text("Save a backup", ix, yy + 8., 16., true, WHITE, Align::Left);
                         yy += 24.;
@@ -4170,7 +4159,7 @@ impl Core {
                         yy += 60.
                     }
                     8 => {
-                        for t in [format!("Featherkey {}", env!("CARGO_PKG_VERSION")), format!("Your files: {}", self.st().dir.display()), "Written in Rust from the ground up.".into(), "Built-in song: Hyper Ultra Racing (AugustUltraAmbience) by cynicmusic, CC0. Chart by HXDgmd.".into(), "Font: Familjen Grotesk, SIL Open Font License.".into(), "Not made by or connected to osu!, Etterna or Quaver.".into()] { p.text_in(&t, ix, yy + 8., iw, 15., false, SOFT); yy += 24. }
+                        for t in [format!("Featherkey {}", env!("CARGO_PKG_VERSION")), format!("Your files: {}", self.st().dir.display()), "Made from scratch in Rust. (fast)".into(), "Built-in song: Hyper Ultra Racing (AugustUltraAmbience) by cynicmusic, CC0. Chart by HXDgmd (developer).".into(), "Font: Familjen Grotesk, SIL Open Font License.".into(), "This has no affiliation with osu!, Etterna or Quaver.".into()] { p.text_in(&t, ix, yy + 8., iw, 15., false, SOFT); yy += 24. }
                         yy += 12.
                     }
                     _ => {}
@@ -4396,7 +4385,7 @@ fn score(p: &mut Pen, r: &Record, x: f32, y: f32, more: &str) {
 
 fn average(r: &Record) -> String {
     if r.hits.is_empty() {
-        return "You hit nothing, so there is nothing to graph.".into();
+        return "You are not trying, so there's nothing on the graph.".into();
     }
     format!(
         "Average {:.1} ms {}, spread {:.1} ms. Up is early, down is late.",

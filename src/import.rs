@@ -909,7 +909,7 @@ fn unpack(b: Vec<u8>) -> Result<Vec<Item>, String> {
     Err(if b.starts_with(b"Rar!") {
         ".rar is not supported. Unpack it, then drop the folder here.".into()
     } else {
-        "I can't open that kind of file.".into()
+        "This app cannot open this type of file.".into()
     })
 }
 
@@ -1054,7 +1054,7 @@ impl Store {
             && bad.is_empty()
             && texts.is_empty()
         {
-            return Err("Nothing in there I can use.".into());
+            return Err("There is nothing the app can use.".into());
         }
         for t in texts {
             match self.add_text(&t) {
@@ -1489,7 +1489,7 @@ impl Store {
             o.push(format!("Skipped: {}.", why.join(", ")))
         }
         if full {
-            o.push("Some could not be saved. Is the disk full?".into())
+            o.push("Some could not be saved. Check for space in your drive.".into())
         }
         o.join(" ")
     }
@@ -1511,7 +1511,7 @@ impl Store {
                 l.iter()
                     .find(|f| base(&f.path).starts_with("mania-") && base(&f.path).ends_with(".png"))
                     .map(|f| dir_of(&f.path).to_string())
-                    .ok_or("There is no song or skin in there.")?,
+                    .ok_or("There is no usable skin or song.")?,
             )
         }
         let mut made = vec![];

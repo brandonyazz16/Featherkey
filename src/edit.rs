@@ -1114,9 +1114,9 @@ impl Core {
             } else {
                 p.text(
                     if g.off {
-                        "Off. Press the eye above to hear them while you play."
+                        "Enable to hear assets from the skin."
                     } else {
-                        "On. You hear them while you play."
+                        "Disable to not hear assets from the skin."
                     },
                     x,
                     y + 6.,

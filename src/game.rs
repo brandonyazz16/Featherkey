@@ -22,22 +22,18 @@ pub struct Mods {
 }
 
 pub const MODS: [(&str, &str, &str); 12] = [
-    ("mirror", "Mirror", "Flips the chart left to right"),
-    ("random", "Random lanes", "Shuffles which lane is which, new every time"),
+    ("mirror", "Mirror", "Mirrors the chart"),
+    ("random", "Random lanes", "Randomizes note positions"),
     ("noholds", "No holds", "Holds become normal notes"),
     ("fullholds", "Full holds", "Normal notes become holds"),
-    ("hidden", "Hidden", "Notes fade out before they reach the line"),
-    ("fadein", "Fade in", "Notes only appear close to the line"),
-    (
-        "flash",
-        "Flashlight",
-        "You only see a strip, and it shrinks with your combo",
-    ),
+    ("hidden", "Hidden", "Limited view from the bottom"),
+    ("fadein", "Fade in", "Limited view from the top"),
+    ("flash", "Flashlight", "Limited view, changes with your combo"),
     ("health", "Health", "Misses drain it, and you fail at zero"),
-    ("sudden", "Sudden death", "One miss or dropped hold ends the song"),
+    ("sudden", "Sudden death", "Miss, then death"),
     ("perfect", "Perfect only", "Anything below Perfect ends the song"),
-    ("sv", "Scroll changes (SV)", "The chart speeds up, slows down and stops"),
-    ("mines", "Mines", "Do not hold a key when one passes"),
+    ("sv", "Scroll changes (SV)", "SV, or song variability"),
+    ("mines", "Mines", "Mines from Etterna (Etterna maps only)"),
 ];
 
 impl Mods {

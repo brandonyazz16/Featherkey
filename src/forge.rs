@@ -191,7 +191,7 @@ pub fn build(
         .get("keys")
         .or(pick.get("notes"))
         .or(pick.values().next())
-        .ok_or("Pick a skin for at least one part.")?
+        .ok_or("One asset is required.")?
         .clone();
     // an empty picture, for jobs a skin leaves empty on purpose
     let mut b = std::io::Cursor::new(vec![]);

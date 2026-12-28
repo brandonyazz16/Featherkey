@@ -1223,7 +1223,7 @@ impl Skin {
         let bytes = std::fs::read(f).map_err(|e| e.to_string())?;
         let (w, h) = image::load_from_memory(&bytes)
             .map(|i| (i.width() as f64, i.height() as f64))
-            .map_err(|_| "That is not a picture I can read.".to_string())?;
+            .map_err(|_| "This is not a picture this app can read.".to_string())?;
         let name = format!(
             "mine/{}",
             norm(
