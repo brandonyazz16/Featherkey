@@ -2,7 +2,6 @@
 use crate::{
     art::Shown,
     audio::{self, Audio, Pcm},
-    chart::Song,
     export, field,
     game::*,
     gfx::*,
@@ -2465,6 +2464,9 @@ impl Core {
                 Align::Center,
             )
         }
+        let levels: Vec<String> = (0..self.st().songs[self.song].charts.len())
+            .map(|j| self.hard(self.song, j).1)
+            .collect();
         for r in &rows {
             let at = self.at.entry(r.id.clone()).or_insert(r.from.unwrap_or(r.y));
             *at += (r.y - *at) * ease;
@@ -2604,15 +2606,7 @@ impl Core {
                         Align::Left,
                     );
                     p.text_in(&c.name, rx + 150., ry + 24., w - 330., 16., false, col);
-                    p.text(
-                        &format!("{:.1}", c.nps() * st.set.rate),
-                        rr - 24.,
-                        ry + 24.,
-                        16.,
-                        false,
-                        col,
-                        Align::Right,
-                    );
+                    p.text(&levels[*j], rr - 24., ry + 24., 16., false, col, Align::Right);
                     let b = st.best(s, *j, st.set.mods);
                     if b > 0. {
                         p.text(&format!("{b:.2}%"), rr - 78., ry + 24., 16., false, col, Align::Right)
@@ -2720,7 +2714,7 @@ impl Core {
             soft,
         );
         y += 38.;
-        let n = format!("{:.1}", c.nps() * set.rate);
+        let (kind, n) = self.hard(self.song, set.pick);
         p.text(&n, x, y + 28., 58., true, WHITE, Align::Left);
         let nw = p.text_width(&n, 58., true);
         if let Some(c) = self.card.filter(|_| set.back_menu > 0) {
@@ -2736,15 +2730,7 @@ impl Core {
                 p.fade = 1.
             }
         }
-        p.text(
-            "notes per second",
-            x + nw + 10.,
-            y + 42.,
-            16.,
-            false,
-            WHITE,
-            Align::Left,
-        );
+        p.text(kind, x + nw + 10., y + 42., 16., false, WHITE, Align::Left);
         let holds = c.notes.iter().filter(|n| n.end > 0.).count();
         let mut chords = 0;
         let mut i = 0;
@@ -2766,12 +2752,11 @@ impl Core {
             (x, y + 8.)
         };
         let mut q = sx;
-        let hard = self.hard(&s, set.pick, set.rate);
         for (t, v) in [
             ("Notes", c.notes.len().to_string()),
             ("Holds", holds.to_string()),
             ("Chords", chords.to_string()),
-            hard,
+            ("NPS", format!("{:.1}", c.nps() * set.rate)),
         ] {
             p.text(t, q, sy, 14., false, soft, Align::Left);
             p.text(&v, q, sy + 24., 21., false, WHITE, Align::Left);
@@ -3211,21 +3196,28 @@ impl Core {
     }
 
     /// The difficulty number of a chart: osu! stars, or Etterna's scale for 4K.
-    fn hard(&mut self, s: &Song, c: usize, rate: f64) -> (&'static str, String) {
+    fn hard(&mut self, i: usize, c: usize) -> (&'static str, String) {
+        let st = self.st();
+        let (s, rate) = (&st.songs[i], st.set.rate);
         let l = &s.charts[c];
-        let ett = self.cfg().etterna && l.keys == 4;
+        let ett = st.set.etterna && l.keys == 4;
         let k = format!("{ett} {rate:.2} {} {}", l.notes.len(), Store::key(s, c));
-        let v = *self.hard.entry(k).or_insert_with(|| {
-            if ett {
-                msd::msd(&l.notes, rate)[0] as f64
-            } else {
-                rating::stars(&l.notes, l.keys, rate)
+        let v = match self.hard.get(&k) {
+            Some(v) => *v,
+            None => {
+                let v = if ett {
+                    msd::msd(&l.notes, rate)[0] as f64
+                } else {
+                    rating::stars(&l.notes, l.keys, rate)
+                };
+                self.hard.insert(k, v);
+                v
             }
-        });
+        };
         if ett {
             ("Etterna", format!("{v:.1}"))
         } else {
-            ("Stars", format!("{v:.2}"))
+            ("stars", format!("{v:.2}"))
         }
     }
 

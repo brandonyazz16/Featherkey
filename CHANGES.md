@@ -1,3 +1,6 @@
+## 1.0.1
+The difficulty is the big number now, and the one in the chart list. Notes per second moved next to the chords.
+
 ## 1.0.0
 The first public release.
 A new built-in song: AugustUltraAmbience (Hyper Ultra Racing) by cynicmusic, with a 4K jack chart by HXDgmd. It replaces Equivalent Exchange.
