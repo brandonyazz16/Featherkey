@@ -1,4 +1,5 @@
-## 1.0.10
+## 1.0.11
+Long notes in skins exported for Etterna were upside down with downscroll. Fixed. Export yours again to get them right.
 Switching the game or the key count while exporting a skin could crash. Fixed.
 
 ## 1.0.9

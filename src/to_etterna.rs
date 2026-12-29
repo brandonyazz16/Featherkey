@@ -63,6 +63,7 @@ pub fn skin(skin: &Skin, colors: &[Skin]) -> Result<Files, String> {
     let all: Vec<[Flat; 3]> = std::iter::once(skin).chain(colors).map(sets).collect();
     let four = &all[0][0];
     let mut seconds = [FRAME; 2];
+    let mut ends = vec![];
     for (keys, lane, dir) in LANES {
         let set = [4, 6, 7].iter().position(|k| *k == keys).unwrap_or(0);
         let flat = &all[0][set];
@@ -81,9 +82,13 @@ pub fn skin(skin: &Skin, colors: &[Skin]) -> Result<Files, String> {
             );
             seconds[i] = seconds[i].max(time.seconds)
         }
-        holds(flat, lane, scale, &format!("{top}/{dir}"), &mut files)?;
+        ends.push((format!("{top}/{dir}"), Hold::new(flat, lane, scale)));
         receptors(flat, lane, scale, &format!("{top}/_{dir}"), &mut files)?;
         files.text(format!("{top}/{dir} Receptor.lua"), &RECEPTOR.replace("DIR", dir))
+    }
+    let deep = ends.iter().any(|(_, hold)| hold.deep());
+    for (path, hold) in &ends {
+        hold.save(path, deep, &mut files)?
     }
     let flash = explosion(four, "flashn", &format!("{top}/Down Tap Explosion Bright"), &mut files)?;
     let holding = explosion(four, "flashl", &format!("{top}/Down Hold Explosion"), &mut files)?;
@@ -93,7 +98,7 @@ pub fn skin(skin: &Skin, colors: &[Skin]) -> Result<Files, String> {
             .replace("FLASH", if flash { "false" } else { "true" })
             .replace("HOLDING", if holding { "false" } else { "true" }),
     );
-    files.text(format!("{top}/metrics.ini"), &metrics(seconds, colors.len() + 1));
+    files.text(format!("{top}/metrics.ini"), &metrics(seconds, colors.len() + 1, deep));
     // Etterna looks for skins with 7 keys in another folder
     let seven: Vec<_> = files
         .0
@@ -170,35 +175,71 @@ fn animation(button: &str, element: &str, time: &Frames) -> String {
     lua + "}\n"
 }
 
-/// A hold runs down: the body, then an end that reaches from half a lane before its middle to half a lane past it.
-fn holds(flat: &Flat, lane: usize, scale: f32, path: &str, files: &mut Files) -> Result<(), String> {
-    let wide = flat.column * scale;
-    let x = (LANE - wide) / 2.;
-    let empty = || Board::new(LANE, LANE, SHARP);
-    let mut body = match flat.bodies(lane).first() {
-        Some(body) => empty().put(body, x, 0., wide, LANE).picture,
-        None => empty().picture,
-    };
-    // the end points up in osu! and down here
-    let mut end = match flat.end(lane) {
-        Some((picture, high)) => {
-            let low = LANE / 2. + flat.note_height * scale / 2.;
-            empty().put(&picture, x, low - high * scale, wide, high * scale).picture
-        }
-        None => empty().picture,
-    };
-    let middle = body.height() / 2;
-    join(&mut body, &mut end, middle);
-    imageops::flip_vertical_in_place(&mut end);
-    let mut half = body.clone();
-    for (_, y, pixel) in half.enumerate_pixels_mut() {
-        if y >= middle {
-            *pixel = image::Rgba([0; 4])
-        }
+/// The body of a hold and its end, both a lane high. The end points up here, with the end of the hold in its middle.
+struct Hold {
+    body: RgbaImage,
+    end: RgbaImage,
+}
+
+impl Hold {
+    fn new(flat: &Flat, lane: usize, scale: f32) -> Hold {
+        let wide = flat.column * scale;
+        let x = (LANE - wide) / 2.;
+        let empty = || Board::new(LANE, LANE, SHARP);
+        let mut body = match flat.bodies(lane).first() {
+            Some(body) => empty().put(body, x, 0., wide, LANE).picture,
+            None => empty().picture,
+        };
+        let mut end = match flat.end(lane) {
+            Some((picture, high)) => {
+                let low = LANE / 2. + flat.note_height * scale / 2.;
+                empty().put(&picture, x, low - high * scale, wide, high * scale).picture
+            }
+            None => empty().picture,
+        };
+        let middle = body.height() / 2;
+        join(&mut body, &mut end, middle);
+        Hold { body, end }
     }
-    imageops::overlay(&mut half, &end, 0, 0);
-    files.picture(named(&format!("{path} Hold Body Active"), 1, 1, LANE, LANE), &body)?;
-    files.picture(named(&format!("{path} Hold BottomCap Active"), 1, 1, LANE, LANE), &half)
+
+    /// Some ends reach into the body, like a full circle.
+    fn deep(&self) -> bool {
+        self.end
+            .rows()
+            .skip(self.end.height() as usize / 2)
+            .flatten()
+            .any(|p| p[3] > 8)
+    }
+
+    /// Etterna's holds run down. The picture for the end starts where the hold ends, or half a lane before that if
+    /// ends are deep, with the body behind them.
+    fn save(&self, path: &str, deep: bool, files: &mut Files) -> Result<(), String> {
+        let (w, h) = self.body.dimensions();
+        let mut end = self.end.clone();
+        imageops::flip_vertical_in_place(&mut end);
+        let mut cap = if deep {
+            let mut cap = RgbaImage::new(w, h);
+            imageops::replace(
+                &mut cap,
+                &imageops::crop_imm(&self.body, 0, 0, w, h / 2).to_image(),
+                0,
+                0,
+            );
+            imageops::overlay(&mut cap, &end, 0, 0);
+            cap
+        } else {
+            imageops::crop_imm(&end, 0, h / 2, w, h / 2).to_image()
+        };
+        // with downscroll Etterna draws the end a unit into the body, which shows as a line if you can see through them
+        if self.body.get_pixel(w / 2, h / 2)[3] < 250 {
+            for y in 0..SHARP as u32 {
+                (0..w).for_each(|x| cap.put_pixel(x, y, image::Rgba([0; 4])))
+            }
+        }
+        let high = if deep { LANE } else { LANE / 2. };
+        files.picture(named(&format!("{path} Hold Body Active"), 1, 1, LANE, LANE), &self.body)?;
+        files.picture(named(&format!("{path} Hold BottomCap Active"), 1, 1, LANE, high), &cap)
+    }
 }
 
 fn receptors(flat: &Flat, lane: usize, scale: f32, path: &str, files: &mut Files) -> Result<(), String> {
@@ -363,7 +404,7 @@ return skin
 
 /// `seconds` is how long the animation of a note and of the head of a hold takes. A hold's body stops half a lane
 /// before its end, where the end picture starts.
-fn metrics(seconds: [f32; 2], colors: usize) -> String {
+fn metrics(seconds: [f32; 2], colors: usize, deep: bool) -> String {
     let mut ini: Vec<String> = [
         "[Global]",
         "FallbackNoteSkin=common",
@@ -406,14 +447,19 @@ fn metrics(seconds: [f32; 2], colors: usize) -> String {
             "DrawRollHeadForTapsOnSameRow=1",
             "TapHoldRollOnRowMeansHold=1",
             "StartDrawingHoldBodyOffsetFromHead=0",
-            "StopDrawingHoldBodyOffsetFromTail=-32",
+            if deep {
+                "StopDrawingHoldBodyOffsetFromTail=-32"
+            } else {
+                "StopDrawingHoldBodyOffsetFromTail=0"
+            },
             "HoldLetGoGrayPercent=0.25",
             "UseLighting=0",
             "HoldHeadIsAboveWavyParts=1",
             "HoldTailIsAboveWavyParts=1",
             "HoldActiveIsAddLayer=0",
             "FlipHoldBodyWhenReverse=1",
-            "FlipHeadAndTailWhenReverse=0",
+            // without this, downscroll puts the head where the hold ends
+            "FlipHeadAndTailWhenReverse=1",
             "TopHoldAnchorWhenReverse=1",
             "",
         ]

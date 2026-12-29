@@ -306,6 +306,12 @@ fn etterna_rules(f: &std::path::Path, who: &str) {
             one(&format!("_{dir} {n}"))
         }
     }
+    let ini = files.iter().find(|x| x.0 == format!("{top}metrics.ini")).unwrap();
+    // or downscroll has the head at the end
+    assert!(
+        String::from_utf8_lossy(&ini.1).contains("FlipHeadAndTailWhenReverse=1"),
+        "{who}"
+    );
     let cells = regex_lite::Regex::new(r" (\d+)x(\d+) \((?:res|Doubleres)").unwrap();
     for (n, b) in files.iter().filter(|x| x.0.ends_with(".png")) {
         let (w, h) = size(b);
