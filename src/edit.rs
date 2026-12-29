@@ -237,6 +237,7 @@ impl Core {
             &Extras::default(),
         );
         run.osu_on = st.settings.osu_acc;
+        run.show = Some(1.);
         run
     }
 

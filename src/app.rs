@@ -24,6 +24,8 @@ mod edit;
 mod make;
 #[path = "peek.rs"]
 mod peek;
+#[path = "scores.rs"]
+mod scores;
 #[path = "song.rs"]
 mod song;
 #[path = "target.rs"]
@@ -195,6 +197,7 @@ struct Core {
     seed: u64,
     paused: f64,
     result: Option<(Record, bool, bool)>,
+    scores: scores::Scores,
     started: bool,
     section: usize,
     scroll: f32,
@@ -383,6 +386,7 @@ impl Core {
                 .map_or(7, |d| d.as_nanos() as u64),
             paused: 0.,
             result: None,
+            scores: Default::default(),
             started: false,
             section: 0,
             scroll: 0.,
@@ -1286,6 +1290,7 @@ impl Core {
         }
         self.run = None;
         self.result = None;
+        self.scores.open = None;
         self.scene = Scene::Menu;
         self.layout();
         self.centre();
@@ -1318,6 +1323,8 @@ impl Core {
             self.store.as_mut().unwrap().finish(s, c, &rec)
         };
         self.result = Some((rec, new, r.auto));
+        self.scores.open = None;
+        self.scores.tab = scores::Tab::Last;
         self.done_at = Instant::now();
         self.scene = Scene::Done
     }
@@ -1460,7 +1467,7 @@ impl Core {
             Scene::Done => match name {
                 "KeyK" if !again && self.done_at.elapsed() > Duration::from_millis(1500) => self.hush(),
                 "Escape" if !again => self.menu(),
-                "Backquote" | "Enter" if !again => {
+                "Backquote" | "Enter" if !again && self.scores.open.as_ref().map_or(true, |x| x.playable) => {
                     let a = self.result.as_ref().map_or(false, |r| r.2);
                     self.begin(a)
                 }
@@ -2278,22 +2285,36 @@ impl Core {
             return;
         };
         let st = self.st();
-        let s = &st.songs[self.song];
-        let c = &s.charts[st.settings.pick];
+        // an old run, or the one you just finished
+        let old = self.scores.open.clone();
+        let now = old.clone().unwrap_or_else(|| {
+            let s = &st.songs[self.song];
+            let c = &s.charts[st.settings.pick];
+            scores::Open {
+                title: s.title.clone(),
+                keys: c.keys,
+                name: c.name.clone(),
+                playable: true,
+            }
+        });
         let bw = (w - 48.).min(980.);
         let x = (w - bw) / 2.;
         let mut y = (h / 2. - 250.).max(20.);
-        p.text_in(&s.title, x, y + 26., bw, 44., true, WHITE);
+        p.text_in(&now.title, x, y + 26., bw, 44., true, WHITE);
         let m = r.mods.names();
         let what = format!(
             "{}K {}, {:.2}x, judge {}{}{}",
-            c.keys,
-            c.name,
+            now.keys,
+            now.name,
             r.rate,
             r.judge,
             if r.timed_releases { ", timed releases" } else { "" },
             if m.is_empty() { m } else { format!(", {m}") }
         );
+        let what = match &old {
+            Some(_) => format!("{}. {what}", when(r.at)),
+            None => what,
+        };
         p.text(&what, x, y + 64., 15., false, SOFT, Align::Left);
         y += 100.;
         let half = (bw - 36.) / 2.;
@@ -2315,10 +2336,13 @@ impl Core {
         field::plot(p, &r, x + half + 36., y, half, 278.);
         p.text(&average(&r), x + half + 36., y + 294., 14.5, false, SOFT, Align::Left);
         y += 326.;
-        let fix = !auto && r.hits.len() >= 20 && r.mean.abs() >= 0.003;
+        // an old run was played with the offset from back then
+        let fix = old.is_none() && !auto && r.hits.len() >= 20 && r.mean.abs() >= 0.003;
         let menu_w = 90.;
         let fix_w = if fix { 150. } else { 0. };
-        if self.ui.button(
+        if !now.playable {
+            p.text("This song is gone.", x, y + 25., 16., false, SOFT, Align::Left)
+        } else if self.ui.button(
             p,
             x,
             y,
@@ -2374,7 +2398,7 @@ impl Core {
         self.glass = if back.is_some() { 1. - 0.3 * seen } else { 1. };
         self.wheel(p, 0., 112., lw, h - 112., dt);
         self.bar(p, lw);
-        self.info(p, lw, 56., w - lw, h - 56.);
+        self.info(p, (lw, 56., w - lw, h - 56.), dt);
         p.rect(0., 0., w, 56., BLACK);
         p.rect(0., 55., w, 1., grey(38));
         p.text("Featherkey", 20., 28., 18., true, WHITE, Align::Left);
@@ -2781,7 +2805,7 @@ impl Core {
         }
     }
 
-    fn info(&mut self, p: &mut Pen, x0: f32, y0: f32, w0: f32, h0: f32) {
+    fn info(&mut self, p: &mut Pen, (x0, y0, w0, h0): (f32, f32, f32, f32), dt: f32) {
         let soft = if self.back.is_some() && self.cfg().back_menu > 0 {
             grey(214)
         } else {
@@ -3059,7 +3083,7 @@ impl Core {
         let (dy, dh) = (y, ty - 34. - y);
         if dh > 120. {
             if !self.preview {
-                self.runs(p, &s, x, dy, w, dh)
+                self.runs(p, x, dy, w, dh, dt)
             }
             if self.preview {
                 self.draw_preview(p, x, dy, w, dh)
@@ -3079,89 +3103,6 @@ impl Core {
             p.text(&when, bx + bw2 - 12., by + 16., 14., false, soft, Align::Right)
         }
         p.unclip();
-    }
-
-    fn runs(&mut self, p: &mut Pen, s: &crate::chart::Song, x: f32, y: f32, w: f32, h: f32) {
-        let soft = if self.back.is_some() && self.cfg().back_menu > 0 {
-            grey(214)
-        } else {
-            SOFT
-        };
-        let set = self.cfg().clone();
-        let was = self.ui.off;
-        self.ui.off |= self.preview;
-        for (i, t) in ["Last run", "Best run"].iter().enumerate() {
-            if self
-                .ui
-                .button(p, x + i as f32 * 106., y, 100., 40., t, set.best_tab == (i == 1))
-            {
-                self.set().best_tab = i == 1;
-                self.save()
-            }
-        }
-        self.ui.off = was;
-        let k = Store::key(s, set.pick);
-        let b = self.st().best(s, set.pick, set.mods);
-        let st = self.store.as_mut().unwrap();
-        let r = if set.best_tab {
-            st.best_run(&k, set.mods)
-        } else {
-            st.run(&(k + "|last")).cloned()
-        };
-        let Some(r) = r else {
-            let t = if b == 0. {
-                "Your run shows up here.".to_string()
-            } else if set.best_tab {
-                format!(
-                    "Your best is {b:.2}% {}, but its details were never saved. Play it again, then the details will show up.",
-                    mark(b, set.osu_acc),
-                )
-            } else {
-                "Your next run is here.".into()
-            };
-            p.text_in(&t, x, y + 66., w, 16., false, soft);
-            return;
-        };
-        let m = r.mods.names();
-        let head = if set.best_tab && b > r.shown(set.osu_acc) + 0.01 {
-            format!("Best {b:.2}%, saved without details")
-        } else {
-            format!(
-                "{}, {:.2}x, judge {}{}{}",
-                when(r.at),
-                r.rate,
-                r.judge,
-                if r.timed_releases { ", timed releases" } else { "" },
-                if m.is_empty() { m } else { format!(", {m}") }
-            )
-        };
-        p.text_in(&head, x + 226., y + 20., w - 226., 15.5, false, soft);
-        let (yy, hh) = (y + 56., (h - 56.).min(430.));
-        if hh < 70. {
-            return;
-        }
-        let wide = w > 560.;
-        let half = if wide { w * 0.42 - 16. } else { w };
-        score(p, &r, x, yy, "", set.osu_acc);
-        // no room for everything here, so the whole run is one click away
-        if (!wide || hh <= 250.)
-            && !self.preview
-            && self.ui.button(p, x + w - 90., yy + 12., 90., 40., "Details", false)
-        {
-            self.message.clear();
-            self.result = Some((r.clone(), false, false));
-            self.done_at = Instant::now();
-            self.scene = Scene::Done;
-            return;
-        }
-        if hh > 250. {
-            field::counts(p, &r.counts, x, yy + 96., half, 25.)
-        }
-        if wide {
-            let px = x + half + 32.;
-            field::plot(p, &r, px, yy, w - half - 32., hh - 26.);
-            p.text(&average(&r), px, yy + hh - 10., 14., false, soft, Align::Left)
-        }
     }
 
     fn draw_preview(&mut self, p: &mut Pen, x: f32, y: f32, w: f32, h: f32) {
@@ -4142,13 +4083,21 @@ impl Core {
                             32,
                             x2,
                             yy,
-                            cw,
+                            cw - 100.,
                             "Offset",
                             &format!("{:.0} ms", s.offset),
                             s.offset,
                             (-200., 200., 1.),
                         ) {
                             self.set().offset = n
+                        }
+                        for (i, t) in ["-", "+"].iter().enumerate() {
+                            if self
+                                .ui
+                                .button(p, x2 + cw - 84. + i as f32 * 44., yy + 6., 40., 40., t, false)
+                            {
+                                self.set().offset = (s.offset + [-1., 1.][i]).clamp(-200., 200.)
+                            }
                         }
                         if self.ui.toggle(
                             p,

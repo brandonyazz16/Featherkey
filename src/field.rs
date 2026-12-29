@@ -245,7 +245,7 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
     if look.combo.on && (r.combo > 1 || f.edit) {
         let (x, y, s) = at("combo", &look.combo, 2.4, 1.1, 0.);
         p.turned(x, y, look.combo.turn);
-        let t = r.combo.to_string();
+        let t = if f.edit { r.combo.max(1) } else { r.combo }.to_string();
         if !skin.map_or(false, |q| {
             digits(p, &q.combo, q.setup.number_overlap[0], &t, x, y, s, 0.5)
         }) {
@@ -376,10 +376,7 @@ fn around(p: &mut Pen, f: &Frame, game: To, skin: Option<&Ready>, g: &Geo, w: f3
         }
     };
     let accuracy = format!("{:.2}%", run.percent());
-    let points = format!(
-        "{:07}",
-        (run.percent() * 10000. * run.combo as f64 / 100.) as u64 % 10_000_000
-    );
+    let points = format!("{:07}", (run.percent() * run.judged as f64 * 100.) as u64 % 10_000_000);
     if look.combo.on {
         let x = if game == To::Quaver { look.combo.x * w } else { middle };
         if game != To::Etterna {

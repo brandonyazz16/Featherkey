@@ -663,7 +663,8 @@ pub fn backup(st: &Store, w: Want, to: &Path, say: &mut dyn FnMut(String)) -> Re
                 l.push(json!({ "id": id, "last": v["run"], "best": null }))
             }
         }
-        book["runs"] = l.into()
+        book["runs"] = l.into();
+        book["history"] = st.pack_past()
     }
     z.add("featherkey.json", book.to_string().as_bytes())?;
     let mut f = z.0.finish().map_err(|e| e.to_string())?;

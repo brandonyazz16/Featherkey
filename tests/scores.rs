@@ -30,8 +30,7 @@ fn details_are_kept() {
     ] {
         s.finish(0, 0, &run(p));
         let mut t = Store::open();
-        let m = Default::default();
-        let b = t.best_run(&k, m).expect("details");
+        let b = t.run(&format!("{k}|best")).cloned().expect("details");
         assert_eq!(b.wife, want);
         assert_eq!((b.counts, b.hits.len()), ([3, 0, 0, 0, 0, 1], 2));
         assert_eq!(t.run(&format!("{k}|last")).unwrap().wife, p);

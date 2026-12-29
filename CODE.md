@@ -32,6 +32,8 @@ Featherkey is made for Windows. It also starts on Linux, but that is only used f
 | `src/to_quaver.rs`, `src/to_etterna.rs` | Export skins for Quaver and Etterna |
 | `src/target.rs` | Customize for a skin in another game |
 | `src/games.rs` | Finds the other games and puts skins into them |
+| `src/history.rs` | Keeps every run |
+| `src/scores.rs` | Your runs in the menu, and all of them |
 | `src/make.rs` | The skin builder's window, the skin list and the right-click menu |
 | `src/peek.rs` | The skin preview when you hover |
 | `src/art.rs` | Song backgrounds and banners |

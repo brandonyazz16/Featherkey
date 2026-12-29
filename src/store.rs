@@ -354,7 +354,6 @@ pub struct Settings {
     pub open: String,
     pub song: String,
     pub pick: usize,
-    pub best_tab: bool,
     pub best: BTreeMap<String, f64>,
     pub rest: Map<String, Value>,
 }
@@ -412,7 +411,6 @@ impl Default for Settings {
             open: String::new(),
             song: String::new(),
             pick: 1,
-            best_tab: false,
             best: BTreeMap::new(),
             rest: Map::new(),
         }
@@ -444,7 +442,6 @@ impl Settings {
         s.back_wide = v["backWide"].as_bool().unwrap_or(s.back_wide);
         s.back_play = within(&v["backPlay"], 0., 100., s.back_play as f64) as u32;
         s.menu_song = v["menuSong"].as_bool().unwrap_or(s.menu_song);
-        s.best_tab = v["runTab"].as_str().map_or(s.best_tab, |x| x == "best");
         for k in 4usize..=7 {
             let l = strings(&v["keys"][k.to_string()]);
             if l.len() == k && l.iter().all(|x| crate::input::code_of(x) != 0) {
@@ -625,7 +622,7 @@ impl Settings {
         Self::note_look(&mut looks, self);
         o.remove("ui");
         let d = &self.video;
-        let add = json!({ "speed": self.speed, "rate": self.rate, "judge": self.judge, "rel": self.timed_releases, "offset": self.offset, "vol": self.volume, "menuSong": self.menu_song, "backTitle": self.back_menu, "backWide": self.back_wide, "backPlay": self.back_play, "runTab": if self.best_tab { "best" } else { "last" }, "keys": self.keys.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(), "mods": m, "looks": looks, "skin": self.skin, "even": self.even_holds, "fit": self.line_up, "boxes": self.boxes, "keepPitch": self.keep_pitch, "blockWindowsKey": self.no_win, "accuracy": if self.osu_acc { "osu" } else { "etterna" }, "bestOsu": self.best_osu, "difficulty": if self.etterna { "etterna" } else { "osu" }, "mine": MINES[self.mine].0, "star": self.starred, "pin": self.pinned, "folders": self.folders, "where": self.folder_of, "open": self.open, "song": self.song, "pick": self.pick, "best": self.best,
+        let add = json!({ "speed": self.speed, "rate": self.rate, "judge": self.judge, "rel": self.timed_releases, "offset": self.offset, "vol": self.volume, "menuSong": self.menu_song, "backTitle": self.back_menu, "backWide": self.back_wide, "backPlay": self.back_play, "keys": self.keys.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(), "mods": m, "looks": looks, "skin": self.skin, "even": self.even_holds, "fit": self.line_up, "boxes": self.boxes, "keepPitch": self.keep_pitch, "blockWindowsKey": self.no_win, "accuracy": if self.osu_acc { "osu" } else { "etterna" }, "bestOsu": self.best_osu, "difficulty": if self.etterna { "etterna" } else { "osu" }, "mine": MINES[self.mine].0, "star": self.starred, "pin": self.pinned, "folders": self.folders, "where": self.folder_of, "open": self.open, "song": self.song, "pick": self.pick, "best": self.best,
             "video": { "screen": match d.screen { Screen::Windowed => "windowed", Screen::Borderless => "borderless", Screen::Fullscreen => "fullscreen" }, "monitor": d.monitor, "mode": d.mode, "vsync": d.sync == Sync::VSync, "cap": d.cap, "menuCap": d.menu_cap, "zoom": d.zoom, "fps": d.fps, "vulkan": d.vulkan } });
         for (k, v) in add.as_object().unwrap() {
             o.insert(k.clone(), v.clone());
@@ -732,7 +729,7 @@ impl Record {
         }
     }
 
-    fn write(&self) -> Value {
+    pub(crate) fn write(&self) -> Value {
         let mut m = Map::new();
         for (k, _, _) in crate::game::MODS {
             if self.mods.get(k) {
@@ -766,7 +763,7 @@ impl Record {
         v
     }
 
-    fn read(v: &Value) -> Option<Record> {
+    pub(crate) fn read(v: &Value) -> Option<Record> {
         if !v.is_object() {
             return None;
         }
@@ -820,13 +817,13 @@ pub fn safe(s: &str) -> String {
     }
 }
 
-fn hash(s: &str) -> u64 {
+pub(crate) fn hash(s: &str) -> u64 {
     s.bytes()
         .fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
 /// Written beside the old file first, so a crash can't leave half a file.
-fn put(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn put(path: &Path, data: &[u8]) -> std::io::Result<()> {
     if let Some(d) = path.parent() {
         fs::create_dir_all(d)?
     }
@@ -842,6 +839,8 @@ pub struct Store {
     pub skins: Vec<Arc<Skin>>,
     pub opened: bool,
     runs: HashMap<String, Option<Record>>,
+    /// Every run there is, once something needs them.
+    pub(crate) past: Option<Vec<crate::history::Line>>,
     od_cache: std::cell::RefCell<HashMap<String, f64>>,
 }
 
@@ -858,6 +857,7 @@ impl Store {
             skins: vec![],
             opened: false,
             runs: HashMap::new(),
+            past: None,
             od_cache: Default::default(),
             dir,
         };
@@ -1186,31 +1186,6 @@ impl Store {
         self.runs[id].as_ref()
     }
 
-    /// The run to show as the best one. If a best has no details, the last run with the same mods stands in.
-    pub fn best_run(&mut self, key: &str, m: Mods) -> Option<Record> {
-        let osu = self.settings.osu_acc;
-        let ids = [
-            format!("{key}{}|osu", m.tag()),
-            format!("{key}{}|best", m.tag()),
-            format!("{key}|last"),
-        ];
-        let mut top: Option<Record> = None;
-        for id in &ids[if osu { 0 } else { 1 }..] {
-            if let Some(r) = self.run(id) {
-                if r.failed.is_none()
-                    && r.mods.tag() == m.tag()
-                    && top.as_ref().map_or(true, |t| r.shown(osu) > t.shown(osu))
-                {
-                    top = Some(r.clone())
-                }
-            }
-            if !osu && top.is_some() {
-                break;
-            }
-        }
-        top
-    }
-
     /// Gives every run from before osu! accuracy one, and collects the best of them.
     fn fill_osu(&mut self) {
         let ods: HashMap<String, (usize, usize)> = self
@@ -1267,6 +1242,7 @@ impl Store {
     pub fn finish(&mut self, song: usize, chart: usize, r: &Record) -> bool {
         let s = &self.songs[song];
         let k = Self::key(s, chart);
+        self.keep(vec![(k.clone(), r.clone())]);
         self.put_run(k.clone() + "|last", r.clone());
         if r.failed.is_some() {
             return false;
@@ -1532,6 +1508,10 @@ impl Store {
                     self.put_run(id, x)
                 }
             }
+        }
+        let more = self.unpack_past(&book["history"]);
+        if scores == 0 {
+            scores = more
         }
         if book["settings"].is_object() {
             let v = self.settings.video.clone();

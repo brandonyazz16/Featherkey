@@ -303,6 +303,8 @@ pub struct Run {
     pub windows: Windows,
     pub mods: Mods,
     pub auto: bool,
+    /// For previews: autoplay hits like a person, going through every judgment. This is how many seconds each one lasts.
+    pub show: Option<f64>,
     /// Whether letting go of a hold is judged too.
     pub timed_releases: bool,
     /// Song speed. Judging always uses real time.
@@ -442,6 +444,7 @@ impl Run {
             windows: Windows::new(judge),
             mods,
             auto,
+            show: None,
             timed_releases: rel,
             rate,
             judge,
@@ -474,6 +477,12 @@ impl Run {
 
     /// The accuracy picked in Settings.
     pub fn percent(&self) -> f64 {
+        if self.show.is_some() {
+            // Etterna's would be stuck at 0 with this many misses
+            let points = [6., 6., 4., 2., 1., 0.];
+            let sum: f64 = points.iter().zip(self.counts).map(|(x, n)| x * n as f64).sum();
+            return sum / (self.judged.max(1) as f64 * 6.) * 100.;
+        }
         if self.osu_on {
             self.osu()
         } else {
@@ -557,7 +566,9 @@ impl Run {
             if self.combo >= 20 {
                 self.noise |= 2
             }
-            self.combo = 0
+            if self.show.is_none() || judgment == 5 {
+                self.combo = 0
+            }
         }
         let entry = (now, if judgment == 5 { None } else { Some(offset) });
         if tail {
@@ -607,7 +618,12 @@ impl Run {
                 }
             }
         }
-        let Some(index) = best else { return };
+        if let Some(index) = best {
+            self.hit(column, index, now)
+        }
+    }
+
+    fn hit(&mut self, column: usize, index: usize, now: f64) {
         let offset = (now - self.lanes[column][index].time) / self.rate;
         let judgment = self.windows.grade(offset);
         self.score(judgment, offset, now, false);
@@ -670,7 +686,9 @@ impl Run {
                 }
                 self.next_mine[column] += 1
             }
-            if self.auto {
+            if let (true, Some(seconds)) = (self.auto, self.show) {
+                self.show_off(column, now, seconds)
+            } else if self.auto {
                 let mut hold = false;
                 let mut index = self.head[column];
                 while index < self.lanes[column].len() && self.lanes[column][index].time <= now {
@@ -751,6 +769,39 @@ impl Run {
                 }
             }
         }
+    }
+
+    /// Which judgment a note gets in a preview, and how far off it has to be hit for that. None is a miss.
+    fn shown(&self, time: f64, seconds: f64) -> Option<f64> {
+        let limits = &self.windows.limits;
+        let late = match (time / seconds).max(0.) as usize % 6 {
+            0 => 0.,
+            5 => return None,
+            j => (limits[j - 1] + limits[j]) / 2.,
+        };
+        // early and late take turns
+        Some(if (time * 8.) as usize % 2 == 0 { late } else { -late })
+    }
+
+    fn show_off(&mut self, column: usize, now: f64, seconds: f64) {
+        let mut hold = false;
+        for index in self.head[column]..self.lanes[column].len() {
+            let note = self.lanes[column][index];
+            if (note.time - now) / self.rate > self.windows.limits[4] {
+                break;
+            }
+            if note.state == State::Waiting {
+                if let Some(offset) = self.shown(note.time, seconds) {
+                    let at = note.time + offset * self.rate;
+                    if at <= now {
+                        self.hit(column, index, at);
+                        self.auto_release_at[column] = at + 0.07
+                    }
+                }
+            }
+            hold |= self.lanes[column][index].state == State::Holding
+        }
+        self.down[column] = hold || now < self.auto_release_at[column]
     }
 
     /// Starts over from a point, as if nothing was played.

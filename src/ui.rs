@@ -156,6 +156,10 @@ impl Ui {
         p.disc(x + 8. + (w - 16.) * t, ty, 8., WHITE);
         if self.drag == Some(id) && self.held {
             let q = ((self.x - x - 8.) / (w - 16.)).clamp(0., 1.) as f64;
+            // there can be more values than pixels, but 0 is always easy to hit
+            let zero = -r.0 / (r.1 - r.0);
+            let near = zero > 0. && zero < 1. && ((q - zero) * (w - 16.) as f64).abs() < 5.;
+            let q = if near { zero } else { q };
             let n = ((q * (r.1 - r.0)) / r.2).round() * r.2 + r.0;
             let n = (n * 1000.).round() / 1000.;
             if (n - v).abs() > 1e-9 {

@@ -18,6 +18,7 @@ pub mod game;
 pub mod games;
 
 pub mod gfx;
+pub mod history;
 
 pub mod import;
 

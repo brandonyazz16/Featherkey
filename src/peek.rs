@@ -58,7 +58,9 @@ pub(super) fn demo(k: usize) -> Run {
         }],
         ..Default::default()
     };
-    Run::new(&s, &c, true, 1., 4, false, Mods::default(), 1, &Extras::default())
+    let mut run = Run::new(&s, &c, true, 1., 4, false, Mods::default(), 1, &Extras::default());
+    run.show = Some(0.55);
+    run
 }
 
 impl Core {
