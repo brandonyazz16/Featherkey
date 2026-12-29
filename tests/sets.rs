@@ -8,7 +8,7 @@ fn osu(title: &str, artist: &str, audio: &str, name: &str, at: i32) -> String {
         .collect();
     format!(
         "osu file format v14\n\n[General]\nAudioFilename: {audio}\nMode: 3\n\n[Metadata]\nTitle:{title}\n\
-         Artist:{artist}\nVersion:{name}\n\n[Difficulty]\nCircleSize:4\nOverallDifficulty:8\n\n[TimingPoints]\n\
+         Artist:{artist}\nVersion:{name}\n\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\n\n[TimingPoints]\n\
          0,300,4,2,0,50,1,0\n\n[HitObjects]\n{notes}"
     )
 }
@@ -29,11 +29,26 @@ fn every_difficulty_keeps_its_own_song() {
     add("a.mp3", &[1; 5000]);
     add("b.mp3", &[2; 5000]);
     add("c.mp3", &[3; 7000]);
-    add("1.osu", osu("Dan", "Various", "a.mp3", "First", 0).as_bytes());
-    add("2.osu", osu("Dan", "Various", "a.mp3", "First hard", 50).as_bytes());
-    add("3.osu", osu("Dan", "Various", "b.mp3", "Second", 100).as_bytes());
-    add("4.osu", osu("Dan", "Various", "c.mp3", "Third", 150).as_bytes());
-    add("5.osu", osu("Another", "Else", "c.mp3", "Fourth", 200).as_bytes());
+    add(
+        "Voiid ChroniclesTeam - Voiid Chronicles (somebody with a name) [1].osu",
+        osu("Dan", "Various", "a.mp3", "First", 0).as_bytes(),
+    );
+    add(
+        "Voiid ChroniclesTeam - Voiid Chronicles (somebody with a name) [2].osu",
+        osu("Dan", "Various", "a.mp3", "First hard", 50).as_bytes(),
+    );
+    add(
+        "Voiid ChroniclesTeam - Voiid Chronicles (somebody with a name) [3].osu",
+        osu("Dan", "Various", "b.mp3", "Second", 100).as_bytes(),
+    );
+    add(
+        "Voiid ChroniclesTeam - Voiid Chronicles (somebody with a name) [4].osu",
+        osu("Dan", "Various", "c.mp3", "Third", 150).as_bytes(),
+    );
+    add(
+        "Voiid ChroniclesTeam - Voiid Chronicles (somebody with a name) [5].osu",
+        osu("Another", "Else", "c.mp3", "Fourth", 200).as_bytes(),
+    );
     z.finish().unwrap();
     let mut s = Store::open();
     let had = s.songs.len();
@@ -60,6 +75,8 @@ fn every_difficulty_keeps_its_own_song() {
         assert_eq!(sound(&s, chart), first, "{chart} plays the wrong song")
     }
     assert_eq!(s.songs.len() - had, 4);
+    let read = s.songs[had..].iter().all(|x| s.od(x, &x.charts[0]) == 5.);
+    assert!(read, "the files can't be read back");
     // they came together, so they stay together
     assert!(s.songs[had..].iter().all(|x| s.folder_of(x) == "Dan"));
     let mut titles: Vec<&str> = s.songs[had..].iter().map(|x| x.title.as_str()).collect();
@@ -104,7 +121,10 @@ fn old_ones_are_sorted_out(home: &std::path::Path) {
             &format!("songs/{home}/chart.txt"),
             featherkey::chart::write(&song, false).as_bytes(),
         );
-        put(&format!("songs/{home}/source/1 x.osu"), text.as_bytes());
+        put(
+            &format!("songs/{home}/source/1 Voiid ChroniclesTeam - Voiid Chronicles (somebody with a na"),
+            text.as_bytes(),
+        );
         put(&format!("songs/{home}/audio"), &[n as u8; 100]);
         let j = serde_json::json!({ "id": song.id, "title": title, "preview": 0, "pack": "", "was": was });
         put(&format!("songs/{home}/song.json"), j.to_string().as_bytes());
@@ -127,7 +147,7 @@ fn old_ones_are_sorted_out(home: &std::path::Path) {
     put(
         "settings.json",
         serde_json::json!({ "best": { "Pack|4|Greedoom": 91.5, "Pack 2|4|Pack|m:cover": 80, "Pack 4|4|Other": 70 },
-            "song": "Pack 3", "bestOsu": {} })
+            "song": "Pack 3", "bestOsu": {}, "sets": true })
         .to_string()
         .as_bytes(),
     );
@@ -151,6 +171,7 @@ fn old_ones_are_sorted_out(home: &std::path::Path) {
         let best: Vec<&str> = s.settings.best.keys().map(|k| k.as_str()).collect();
         assert_eq!(best, ["Greedoom|4|Greedoom", "Pack 4|4|Other", "Pack|4|Pack|m:cover"]);
         assert_eq!(s.settings.song, "Last one");
+        assert!(s.songs[1..].iter().all(|x| s.od(x, &x.charts[0]) == 5.));
         let past: Vec<String> = s.past().iter().map(|x| x.key.clone()).collect();
         assert_eq!(past, ["Greedoom|4|Greedoom", "Pack 4|4|Other"])
     }

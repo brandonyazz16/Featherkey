@@ -841,7 +841,7 @@ fn ext(p: &str) -> String {
         .map_or(String::new(), |x| x.1.to_lowercase())
 }
 
-fn is_song(p: &str) -> bool {
+pub(crate) fn is_song(p: &str) -> bool {
     matches!(ext(p).as_str(), "osu" | "qua" | "sm" | "ssc")
 }
 

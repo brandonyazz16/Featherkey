@@ -62,7 +62,8 @@ pub fn inside(folder: &str, name: &str) -> String {
 impl Store {
     /// Sorts out songs from before this, that were only numbered. Happens once, and for old backups. Scores move along.
     pub(crate) fn tidy_sets(&mut self) {
-        let mut sets: HashMap<[String; 4], Vec<usize>> = HashMap::new();
+        self.name_files();
+        let mut sets: HashMap<[String; 3], Vec<usize>> = HashMap::new();
         for (i, s) in self.songs.iter().enumerate() {
             let Some(id) = s.id.strip_prefix("own:") else { continue };
             let title = if s.original_title.is_empty() {
@@ -80,10 +81,13 @@ impl Store {
                 continue;
             }
             let Some(from) = self.set_of(&s.id) else { continue };
-            let time = id.split('-').next().unwrap_or("").to_string();
-            sets.entry([title.clone(), s.artist.clone(), from, time])
-                .or_default()
-                .push(i)
+            // a number says enough. A mapper can have made more than one, so those have to be added together too
+            let time = if from.parse::<i64>().is_ok() {
+                ""
+            } else {
+                id.split('-').next().unwrap_or("")
+            };
+            sets.entry([title.clone(), from, time.to_string()]).or_default().push(i)
         }
         let mut moved: HashMap<String, String> = HashMap::new();
         for ([title, ..], l) in sets.into_iter().filter(|x| x.1.len() > 1) {
@@ -117,6 +121,38 @@ impl Store {
         }
         if !moved.is_empty() {
             self.move_scores(&moved)
+        }
+    }
+
+    /// Files with long names used to lose their ending, and with it what game they are from.
+    fn name_files(&self) {
+        for s in &self.songs {
+            for f in fs::read_dir(self.song_dir(&s.id).join("source"))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let path = f.path();
+                if crate::import::is_song(&path.to_string_lossy()) {
+                    continue;
+                }
+                let Ok(b) = fs::read(&path) else { continue };
+                let text = String::from_utf8_lossy(&b);
+                let end = if text.contains("osu file format") {
+                    "osu"
+                } else if text.contains("#NOTEDATA") {
+                    "ssc"
+                } else if text.contains("#NOTES") {
+                    "sm"
+                } else if text.contains("HitObjects:") && text.contains("Mode: Keys") {
+                    "qua"
+                } else {
+                    continue;
+                };
+                let mut name = path.clone().into_os_string();
+                name.push(format!(".{end}"));
+                let _ = fs::rename(&path, name);
+            }
         }
     }
 

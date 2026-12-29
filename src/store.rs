@@ -858,6 +858,14 @@ pub fn safe(s: &str) -> String {
     }
 }
 
+/// The same for a file, which keeps its ending however long the name is.
+fn safe_file(s: &str) -> String {
+    match s.rsplit_once('.') {
+        Some((name, end)) if !end.is_empty() && end.len() < 6 => format!("{}.{}", safe(name), safe(end)),
+        _ => safe(s),
+    }
+}
+
 pub(crate) fn hash(s: &str) -> u64 {
     s.bytes()
         .fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
@@ -952,8 +960,9 @@ impl Store {
         if old {
             s.fill_osu()
         }
-        if !s.settings.rest.contains_key("sets") {
-            Arc::make_mut(&mut s.settings.rest).insert("sets".into(), true.into());
+        // 1.0.21 tried it too, but missed files with long names
+        if s.settings.rest.get("sets").and_then(|x| x.as_u64()) != Some(2) {
+            Arc::make_mut(&mut s.settings.rest).insert("sets".into(), 2.into());
             s.tidy_sets();
             s.save()
         }
@@ -1117,7 +1126,7 @@ impl Store {
                 &d.join("source").join(format!(
                     "{} {}",
                     old + i + 1,
-                    safe(p.rsplit('/').next().unwrap_or("source.txt"))
+                    safe_file(p.rsplit('/').next().unwrap_or("source.txt"))
                 )),
                 b,
             )?
@@ -1477,7 +1486,7 @@ impl Store {
                         &d.join("source").join(format!(
                             "{} {}",
                             j + 1,
-                            safe(p.rsplit('/').next().unwrap_or("source.txt"))
+                            safe_file(p.rsplit('/').next().unwrap_or("source.txt"))
                         )),
                         &b,
                     );
