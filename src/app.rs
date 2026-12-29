@@ -18,6 +18,8 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+#[path = "context.rs"]
+mod context;
 #[path = "edit.rs"]
 mod edit;
 #[path = "make.rs"]
@@ -63,11 +65,6 @@ enum Popup {
     None,
     Filter,
     Settings,
-    Mods,
-    Folder,
-    Move,
-    Export,
-    More,
     Skins,
     Forge,
     Update,
@@ -253,8 +250,13 @@ struct Core {
     make: make::Make,
     made: Option<(u64, Result<(Box<skin::Ready>, Look), String>)>,
     gone: Vec<make::Gone>,
-    context_menu: Option<(make::Ctx, f32, f32)>,
+    context_menu: Option<(context::Ctx, f32, f32)>,
     ctx_new: bool,
+    ctx_page: context::Page,
+    ctx_typing: bool,
+    ctx_scroll: f32,
+    /// When the panel on the right started sliding in, and the last frame it was there.
+    side: (Option<Instant>, u64),
     ticked: HashSet<String>,
     skin_query: String,
     skin_typing: bool,
@@ -291,10 +293,7 @@ struct Core {
     log: Option<(String, Vec<String>)>,
     want: export::Want,
     box_text: String,
-    box_of: Option<String>,
-    box_in: String,
     sure: Option<Instant>,
-    sure_song: bool,
     shot: Option<(u32, String)>,
     script: Vec<String>,
     frame: u64,
@@ -453,6 +452,10 @@ impl Core {
             gone: vec![],
             context_menu: None,
             ctx_new: false,
+            ctx_page: Default::default(),
+            ctx_typing: false,
+            ctx_scroll: 0.,
+            side: (None, 0),
             ticked: HashSet::new(),
             skin_query: String::new(),
             skin_typing: false,
@@ -494,10 +497,7 @@ impl Core {
                 scores: true,
             },
             box_text: String::new(),
-            box_of: None,
-            box_in: String::new(),
             sure: None,
-            sure_song: false,
             shot: None,
             script,
             frame: 0,
@@ -1518,8 +1518,15 @@ impl Core {
             },
             Scene::Menu => {
                 if self.context_menu.is_some() {
-                    if name == "Escape" {
-                        self.context_menu = None
+                    match name {
+                        "Escape" => self.ctx_back(),
+                        "Enter" | "NumpadEnter" if !again => self.ctx_enter(),
+                        "Backspace" => {
+                            if let Some(b) = self.text_box() {
+                                b.pop();
+                            }
+                        }
+                        _ => {}
                     }
                     return;
                 }
@@ -1531,7 +1538,6 @@ impl Core {
                         "Enter" | "NumpadEnter" if self.popup == Popup::Quit && !again => self.leave = true,
                         "Escape" if self.skin_typing => self.skin_typing = false,
                         "Escape" => self.close(),
-                        "Enter" if self.popup == Popup::Folder => self.folder_done(),
                         "Enter" if self.popup == Popup::Forge => {
                             if self.make.naming {
                                 self.forge_done()
@@ -1547,7 +1553,13 @@ impl Core {
                             self.log = None;
                             self.close()
                         }
-                        "KeyM" if self.popup == Popup::Mods && !again => self.close(),
+                        "KeyM" if self.popup == Popup::Settings && self.log.is_none() && !again => {
+                            if self.section == MODS_TAB {
+                                self.close()
+                            } else {
+                                self.open_mods()
+                            }
+                        }
                         "KeyK" if !again => self.hush(),
                         _ => {}
                     }
@@ -1606,7 +1618,7 @@ impl Core {
                         self.popup = Popup::Settings;
                         self.scroll = 0.
                     }
-                    "KeyM" => self.popup = Popup::Mods,
+                    "KeyM" => self.open_mods(),
                     "KeyK" => self.hush(),
                     "KeyC" => self.customize(),
                     "KeyE" => {
@@ -1638,10 +1650,20 @@ impl Core {
         if self.log.take().is_some() && self.popup == Popup::Settings {
             return;
         }
-        self.popup = Popup::None;
+        self.popup = match self.popup {
+            Popup::Skins | Popup::Forge => Popup::Settings,
+            _ => Popup::None,
+        };
         self.wait_key = None;
         self.skin_typing = false;
         self.save()
+    }
+
+    fn open_mods(&mut self) {
+        self.popup = Popup::Settings;
+        self.section = MODS_TAB;
+        self.scroll = 0.;
+        self.scroll_to = 0.
     }
 
     fn rate(&mut self, d: f64) {
@@ -1654,15 +1676,13 @@ impl Core {
         }
     }
 
-    fn folder_done(&mut self) {
-        let name: String = self.box_text.trim().replace(['/', '\\'], "-");
-        if name.is_empty() {
-            return;
-        }
-        let p = join(&self.box_in, &name);
-        if let Some(old) = self.box_of.clone() {
-            if p != old && !inside(&self.box_in, &old) {
-                self.move_path(&old, &p)
+    /// Makes a folder with the typed name, or gives `old` that name and place. Gives back where it is.
+    fn keep_folder(&mut self, place: &str, old: Option<&str>) -> String {
+        let name = self.box_text.trim().replace(['/', '\\'], "-");
+        let p = join(place, &name);
+        if let Some(old) = old {
+            if p != old && !inside(place, old) {
+                self.move_path(old, &p)
             }
         }
         let s = self.set();
@@ -1670,11 +1690,12 @@ impl Core {
             s.folders.push(p.clone())
         }
         s.open = p.clone();
-        self.close();
+        self.save();
         self.layout();
         if let Some(r) = self.rows.iter().find(|r| r.id == format!("p{p}")) {
             self.goal = r.y + 28.
         }
+        p
     }
 
     fn move_path(&mut self, a: &str, b: &str) {
@@ -1877,156 +1898,6 @@ impl Core {
             self.leave = true
         }
         if self.ui.button(p, x + 36. + half, y + 88., half, 48., "Stay", false) {
-            self.close()
-        }
-    }
-
-    fn more_box(&mut self, p: &mut Pen) {
-        let i = self.song;
-        let c = self.pick();
-        let (title, own, mine, name) = {
-            let s = &self.st().songs[i];
-            (
-                s.title.clone(),
-                !s.id.starts_with("built-in:"),
-                s.charts[c].editable,
-                format!("{}K {}", s.charts[c].keys, s.charts[c].name),
-            )
-        };
-        let (x, y, w, _) = self.popup_box(p, 480., if mine { 412. } else { 356. });
-        let (ix, iw) = (x + 28., w - 56.);
-        p.text_in(&title, ix, y + 38., iw, 26., true, WHITE);
-        p.text("New empty chart", ix, y + 80., 15., false, SOFT, Align::Left);
-        for (j, k) in [4usize, 5, 6, 7].iter().enumerate() {
-            let q = (iw - 24.) / 4.;
-            if self
-                .ui
-                .button(p, ix + j as f32 * (q + 8.), y + 94., q, 44., &format!("{k}K"), false)
-                && self.pcm.is_some()
-            {
-                return self.new_chart(*k);
-            }
-        }
-        if self.ui.button(p, ix, y + 156., iw, 44., "Move to folder", false) {
-            self.box_in = {
-                let st = self.st();
-                st.folder_of(&st.songs[i])
-            };
-            self.popup = Popup::Move;
-            self.ui.released = false;
-            return;
-        }
-        if self.ui.button(p, ix, y + 208., iw, 44., "Export", false) {
-            self.popup = Popup::Export;
-            self.ui.released = false;
-            return;
-        }
-        let mut by = y + 260.;
-        if mine {
-            let sure = self.sure.map_or(false, |t| t.elapsed() < Duration::from_secs(3));
-            let half = if own { (iw - 8.) / 2. } else { iw };
-            if self.ui.button(
-                p,
-                ix,
-                by,
-                half,
-                44.,
-                &if sure && !self.sure_song {
-                    "Really delete?".into()
-                } else {
-                    format!("Delete {name}")
-                },
-                false,
-            ) {
-                if sure && !self.sure_song {
-                    self.delete_chart(i, c)
-                } else {
-                    self.sure = Some(Instant::now());
-                    self.sure_song = false
-                }
-                return;
-            }
-            if own
-                && self.ui.button(
-                    p,
-                    ix + half + 8.,
-                    by,
-                    half,
-                    44.,
-                    if sure && self.sure_song {
-                        "Really delete?"
-                    } else {
-                        "Delete the song"
-                    },
-                    false,
-                )
-            {
-                if sure && self.sure_song {
-                    let t = self.st().songs[i].title.clone();
-                    self.delete_songs(vec![i], t)
-                } else {
-                    self.sure = Some(Instant::now());
-                    self.sure_song = true
-                }
-                return;
-            }
-            by += 56.
-        }
-        if self.ui.button(p, ix, by + 14., iw, 44., "Close", false) {
-            self.close()
-        }
-    }
-
-    fn export_box(&mut self, p: &mut Pen) {
-        let (x, y, w, _) = self.popup_box(p, 560., 380.);
-        let s = &self.st().songs[self.song];
-        let c = &s.charts[self.pick()];
-        let (n, one) = (
-            s.charts.iter().filter(|c| !c.notes.is_empty()).count(),
-            format!("Only {}K {}", c.keys, c.name),
-        );
-        let title = s.title.clone();
-        p.text("Export", x + 28., y + 38., 28., true, WHITE, Align::Left);
-        p.text_in(&title, x + 28., y + 70., w - 56., 16., false, SOFT);
-        let (ix, iw) = (x + 28., w - 56.);
-        let all = if n == 1 {
-            "This chart".to_string()
-        } else {
-            format!("All {n} charts")
-        };
-        if n == 1 {
-            self.one = false;
-            self.ui.pick(p, ix, y + 92., iw, &[&one[5..]], 0);
-        } else if let Some(i) = self.ui.pick(p, ix, y + 92., iw, &[&all, &one], self.one as usize) {
-            self.one = i == 1
-        }
-        let half = (iw - 10.) / 2.;
-        for (i, (t, sub, k)) in [
-            ("osu!", ".osz", export::Kind::Osu),
-            ("Quaver", ".qp", export::Kind::Quaver),
-            ("Etterna", ".zip with a song folder", export::Kind::Etterna),
-            ("Featherkey", ".txt, the notes without the sound", export::Kind::Own),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let (bx, by) = (ix + (i % 2) as f32 * (half + 10.), y + 150. + (i / 2) as f32 * 76.);
-            let hit = self.ui.click(bx, by, half, 66.);
-            p.round(
-                bx,
-                by,
-                half,
-                66.,
-                6.,
-                if self.ui.over(bx, by, half, 66.) { LINE } else { MID },
-            );
-            p.text(t, bx + 16., by + 23., 18., true, WHITE, Align::Left);
-            p.text_in(sub, bx + 16., by + 46., half - 32., 13.5, false, SOFT);
-            if hit {
-                return self.export(k, None);
-            }
-        }
-        if self.ui.button(p, ix, y + 314., iw, 44., "Cancel", false) {
             self.close()
         }
     }
@@ -2515,19 +2386,10 @@ impl Core {
         let tw = p.text_width("Featherkey", 18., true);
         p.text(env!("CARGO_PKG_VERSION"), 26. + tw, 29., 15., false, SOFT, Align::Left);
         let left = 26. + tw + p.text_width(env!("CARGO_PKG_VERSION"), 15., false) + 28.;
-        self.player_bar(p, left, w - 350. - left);
+        self.player_bar(p, left, w - 146. - left);
         if self.ui.button(p, w - 126., 6., 114., 44., "Settings", false) {
             self.popup = Popup::Settings;
             self.scroll = 0.
-        }
-        if self.ui.button(p, w - 336., 6., 124., 44., "Customize", false) {
-            return self.customize();
-        }
-        if self
-            .ui
-            .button(p, w - 206., 6., 74., 44., "Mods", self.cfg().mods != Mods::default())
-        {
-            self.popup = Popup::Mods
         }
         self.ui.off = false;
         if self.popup != was {
@@ -2540,11 +2402,7 @@ impl Core {
         match self.popup {
             Popup::None => {}
             Popup::Settings => self.settings(p, dt),
-            Popup::Mods => self.mods(p),
             Popup::Filter => self.filters(p),
-            Popup::Folder | Popup::Move => self.folders(p),
-            Popup::Export => self.export_box(p),
-            Popup::More => self.more_box(p),
             Popup::Skins => self.skins_box(p),
             Popup::Forge => self.forge_box(p),
             Popup::Update => self.update_box(p),
@@ -2613,10 +2471,7 @@ impl Core {
             self.centre()
         }
         if self.icon(p, x + 57., 62., 51., 44., Icon::Folder, false, true) {
-            self.popup = Popup::Folder;
-            self.box_of = None;
-            self.box_text.clear();
-            self.box_in.clear()
+            self.open_ctx(context::Ctx::NewFolder, x + 57., 110.)
         }
         if self.icon(p, x + 114., 62., 51., 44., Icon::Plus, false, true) {
             self.browse()
@@ -2740,16 +2595,12 @@ impl Core {
             let hot = on && calm;
             let click = on && self.ui.click(x, ry, w, r.height);
             if on && self.ui.rclick {
-                self.context_menu = Some((
-                    match &r.what {
-                        What::Pack(n, ..) => make::Ctx::Pack(n.clone()),
-                        What::Song(i) => make::Ctx::Song(*i),
-                        What::Chart(i, j) => make::Ctx::Chart(*i, *j),
-                    },
-                    self.ui.x,
-                    self.ui.y,
-                ));
-                self.sure = None
+                let what = match &r.what {
+                    What::Pack(n, ..) => context::Ctx::Pack(n.clone()),
+                    What::Song(i) => context::Ctx::Song(*i),
+                    What::Chart(i, j) => context::Ctx::Chart(*i, *j),
+                };
+                self.open_ctx(what, self.ui.x, self.ui.y)
             }
             let st = self.st();
             match &r.what {
@@ -2888,13 +2739,7 @@ impl Core {
         match act {
             Some((What::Pack(n, ..), 0)) => self.toggle(&n),
             Some((What::Pack(n, ..), 2)) => self.mark(false, format!("pack:{n}")),
-            Some((What::Pack(n, ..), _)) => {
-                self.popup = Popup::Folder;
-                self.box_text = tail(&n).into();
-                self.box_in = up(&n);
-                self.box_of = Some(n);
-                self.sure = None
-            }
+            Some((What::Pack(n, ..), _)) => self.open_ctx(context::Ctx::Pack(n), self.ui.x, self.ui.y),
             Some((What::Song(i), k @ 1..=2)) => {
                 let id = self.st().songs[i].id.clone();
                 self.mark(k == 1, id)
@@ -3055,7 +2900,7 @@ impl Core {
         if !m.is_empty() {
             let bw = p.text_width(&m, 16., true) + 32.;
             if q + bw < x + w && self.ui.button(p, q, y, bw, 44., &m, true) {
-                self.popup = Popup::Mods
+                self.open_mods()
             }
         }
         y += 64.;
@@ -3083,8 +2928,7 @@ impl Core {
         }
         let (hit, ew) = self.ui.chip(p, x + bw + 8., y, 44., "More", false);
         if hit {
-            self.popup = Popup::More;
-            self.sure = None
+            self.open_ctx(context::Ctx::More(self.song, set.pick), x + bw + 8., y + 48.)
         }
         let bw = bw + ew + 8.;
         let b = self.st().best(&s, set.pick, set.mods);
@@ -3293,6 +3137,30 @@ impl Core {
         p.unclip()
     }
 
+    /// The panel on the right, over half the window. It slides in.
+    fn side_box(&mut self, p: &mut Pen, least: f32) -> (f32, f32, f32, f32) {
+        let (sw, h) = (p.width(), p.height());
+        let w = (sw - (sw * 0.524).round()).max(least).max(600.).min(sw);
+        if self.side.0.is_none() || self.frame > self.side.1 + 1 {
+            self.side.0 = Some(Instant::now())
+        }
+        self.side.1 = self.frame;
+        let t = self.side.0.map_or(1., |t| t.elapsed().as_secs_f32() / 0.16).min(1.);
+        let x = (sw - w * (1. - (1. - t).powi(3))).round();
+        p.rect(x, 0., w, h, PANEL);
+        p.rect(x, 0., 1., h, grey(60));
+        if self.ui.pressed && !self.ui.over(x, 0., w, h) {
+            self.skin_typing = false
+        }
+        if self.ui.released && !self.ui.over(x, 0., w, h) && self.ui.drag.is_none() && self.ui.click(0., 0., x, h) {
+            self.log = None;
+            self.popup = Popup::Settings;
+            self.close()
+        }
+        // the frame rate goes in the last few lines of the screen
+        (x, 0., w, if self.cfg().video.fps { h - 18. } else { h })
+    }
+
     fn popup_box(&mut self, p: &mut Pen, w: f32, h: f32) -> (f32, f32, f32, f32) {
         let (sw, sh) = (p.width(), p.height());
         p.rect(0., 0., sw, sh, alpha(BLACK, 0.78));
@@ -3414,34 +3282,16 @@ impl Core {
         }
     }
 
-    fn mods(&mut self, p: &mut Pen) {
-        let (x, y, w, h) = self.popup_box(p, 760., 524.);
-        p.text("Mods", x + 28., y + 38., 28., true, WHITE, Align::Left);
-        self.mod_rows(p, x + 28., y + 70., w - 56.);
-        if self
-            .ui
-            .button(p, x + 28., y + h - 72., w - 56. - 150., 48., "Done", true)
-        {
-            self.close()
-        }
-        if self
-            .ui
-            .button(p, x + w - 28. - 140., y + h - 72., 140., 48., "Turn all off", false)
-        {
-            self.set().mods = Mods::default();
-            self.mini = None;
-            self.save()
-        }
-    }
-
     fn mod_rows(&mut self, p: &mut Pen, x: f32, y: f32, w: f32) -> f32 {
-        let cw = (w - 36.) / 2.;
+        let two = w >= 620.;
+        let cw = if two { (w - 36.) / 2. } else { w };
+        let across = if two { 2 } else { 1 };
         let m = self.cfg().mods;
         for (i, (k, n, hint)) in MODS.iter().enumerate() {
             if self.ui.toggle(
                 p,
-                x + (i % 2) as f32 * (cw + 36.),
-                y + (i / 2) as f32 * 54.,
+                x + (i % across) as f32 * (cw + 36.),
+                y + (i / across) as f32 * 54.,
                 cw,
                 n,
                 hint,
@@ -3452,6 +3302,7 @@ impl Core {
                 self.save()
             }
         }
+        let rows = MODS.len().div_ceil(across) as f32 * 54. + 2.;
         let t = if m.cover > 0 {
             format!("{}%", m.cover)
         } else {
@@ -3459,161 +3310,18 @@ impl Core {
         };
         if let Some(v) = self
             .ui
-            .slider(p, 90, x, y + 326., cw, "Lane cover", &t, m.cover as f64, (0., 80., 5.))
+            .slider(p, 90, x, y + rows, cw, "Lane cover", &t, m.cover as f64, (0., 80., 5.))
         {
             self.set().mods.cover = v as u8;
             self.mini = None
         }
-        384.
-    }
-
-    fn folders(&mut self, p: &mut Pen) {
-        let moving = self.popup == Popup::Move;
-        let editing = self.box_of.is_some() && !moving;
-        let (x, y, w, h) = self.popup_box(p, 520., 560.);
-        p.text(
-            if moving {
-                "Move song"
-            } else if editing {
-                "Edit folder"
-            } else {
-                "New folder"
-            },
-            x + 28.,
-            y + 38.,
-            28.,
-            true,
-            WHITE,
-            Align::Left,
-        );
-        let mut yy = y + 72.;
-        let iw = w - 56.;
-        if !moving {
-            p.text("Name", x + 28., yy, 15., false, SOFT, Align::Left);
-            p.round(x + 28., yy + 14., iw, 46., 6., BLACK);
-            p.outline(x + 28., yy + 14., iw, 46., 6., 2., WHITE);
-            let t = self.box_text.clone();
-            p.clip(x + 34., yy + 14., iw - 12., 46.);
-            let tw = p.text_width(&t, 17., false);
-            let tx = x + 42. - (tw - iw + 40.).max(0.);
-            p.text(&t, tx, yy + 37., 17., false, WHITE, Align::Left);
-            if self.frame / 60 % 2 == 0 {
-                p.rect(tx + tw + 1., yy + 26., 2., 22., WHITE)
-            }
-            p.unclip();
-            yy += 82.
-        }
-        p.text(
-            if moving { "Put it in" } else { "Inside" },
-            x + 28.,
-            yy,
-            15.,
-            false,
-            SOFT,
-            Align::Left,
-        );
-        yy += 14.;
-        let foot = if editing { 124. } else { 72. };
-        let lh = y + h - foot - yy - 10.;
-        let mut l = vec![String::new()];
-        let not = self.box_of.clone().filter(|_| editing);
-        l.extend(
-            self.st()
-                .all_folders()
-                .into_iter()
-                .filter(|f| not.as_ref().map_or(true, |n| !inside(f, n))),
-        );
-        let full = l.len() as f32 * 42.;
-        if self.ui.over(x, yy, w, lh) {
-            self.scroll = (self.scroll - self.ui.wheel).clamp(0., (full - lh).max(0.))
-        }
-        p.clip(x + 28., yy, iw, lh);
-        for (i, f) in l.iter().enumerate() {
-            let ry = yy + i as f32 * 42. - self.scroll;
-            if ry + 42. < yy || ry > yy + lh {
-                continue;
-            }
-            let on = self.box_in == *f;
-            let hot = self.ui.over(x + 28., ry.max(yy), iw, 38.);
-            p.round(
-                x + 28.,
-                ry,
-                iw,
-                38.,
-                6.,
-                if on {
-                    WHITE
-                } else if hot {
-                    LINE
-                } else {
-                    MID
-                },
-            );
-            let t = if f.is_empty() {
-                "No folder".into()
-            } else {
-                f.replace('/', " > ")
-            };
-            p.text_in(&t, x + 42., ry + 19., iw - 28., 16., on, if on { BLACK } else { WHITE });
-            if self.ui.click(x + 28., ry.max(yy), iw, 38.) {
-                self.box_in = f.clone()
-            }
-        }
-        p.unclip();
-        let by = y + h - foot;
-        if self.ui.button(
-            p,
-            x + 28.,
-            by,
-            iw - 110.,
-            48.,
-            if moving {
-                "Move"
-            } else if editing {
-                "Save"
-            } else {
-                "Create"
-            },
-            true,
-        ) {
-            if moving {
-                let id = self.st().songs[self.song].id.clone();
-                let f = self.box_in.clone();
-                self.set().folder_of.insert(id, f);
-                self.open_to(self.song);
-                self.close();
-                self.layout();
-                self.centre()
-            } else {
-                self.folder_done()
-            }
-            return;
-        }
-        if self.ui.button(p, x + w - 28. - 100., by, 100., 48., "Cancel", false) {
-            return self.close();
-        }
-        if editing
-            && self
-                .ui
-                .button(p, x + 28., by + 56., iw, 44., "Remove folder, keep songs", false)
-        {
-            let f = self.box_of.clone().unwrap();
-            self.move_path(&f, &up(&f));
-            self.close();
-            self.layout();
-            self.centre()
-        }
+        rows + 58.
     }
 
     /// A page of text on top of the settings.
     fn log_page(&mut self, p: &mut Pen) {
         let Some((t, l)) = self.log.clone() else { return };
-        let (x, y, w, h) = self.popup_box(p, 780., 740.);
-        if self.popup == Popup::None {
-            self.popup = Popup::Settings;
-            self.log = None;
-            return;
-        }
+        let (x, y, w, h) = self.side_box(p, 0.);
         p.text(&t, x + 28., y + 38., 28., true, WHITE, Align::Left);
         if self.ui.button(p, x + w - 108., y + 16., 80., 44., "Back", false) {
             self.log = None;
@@ -3662,13 +3370,13 @@ impl Core {
         if self.log.is_some() {
             return self.log_page(p);
         }
-        let (x, y, w, h) = self.popup_box(p, 980., 740.);
+        let (x, y, w, h) = self.side_box(p, 0.);
         p.text("Settings", x + 28., y + 38., 28., true, WHITE, Align::Left);
         if self.ui.button(p, x + w - 28. - 80., y + 16., 80., 44., "Close", false) {
             return self.close();
         }
         let tab = if self.section < TABS.len() { self.section } else { 0 };
-        let side = 172.;
+        let side = if w >= 800. { 172. } else { 156. };
         let step = ((h - 90.) / TABS.len() as f32).min(46.);
         for (i, t) in TABS.iter().enumerate() {
             let ty = y + 78. + i as f32 * step;
@@ -3699,8 +3407,12 @@ impl Core {
             self.ui.y = -9999.
         }
         let (ix, iw) = (x + side + 58., w - side - 86.);
-        let cw = (iw - 36.) / 2.;
-        let x2 = ix + cw + 36.;
+        // two columns when there is room, one under the other when there isn't
+        let two = iw >= 620.;
+        let cw = if two { (iw - 36.) / 2. } else { iw };
+        let x2 = if two { ix + cw + 36. } else { ix };
+        let dn = |h: f32| if two { 0. } else { h };
+        let sub = dn(18.);
         let mut yy = top + 6. - (self.scroll * p.zoom).round() / p.zoom;
         let start = yy;
         for i in 0..TABS.len() {
@@ -3726,7 +3438,7 @@ impl Core {
                             p,
                             2,
                             x2,
-                            yy,
+                            yy + dn(62.),
                             cw,
                             "Song rate",
                             &format!("{:.2}x", s.rate),
@@ -3736,6 +3448,7 @@ impl Core {
                             let d = n - s.rate;
                             self.rate(d)
                         }
+                        yy += 62. + dn(62.);
                         let t = format!(
                             "{}{}",
                             s.judge,
@@ -3747,16 +3460,16 @@ impl Core {
                                 " stricter"
                             }
                         );
-                        if let Some(n) =
-                            self.ui
-                                .slider(p, 3, ix, yy + 62., cw, "Judge", &t, s.judge as f64, (1., 9., 1.))
+                        if let Some(n) = self
+                            .ui
+                            .slider(p, 3, ix, yy, cw, "Judge", &t, s.judge as f64, (1., 9., 1.))
                         {
                             self.set().judge = n as usize
                         }
                         if self.ui.toggle(
                             p,
                             x2,
-                            yy + 62.,
+                            yy + dn(62.),
                             cw,
                             "Timed hold releases",
                             "Release hold judgments like osu!",
@@ -3764,25 +3477,29 @@ impl Core {
                         ) {
                             self.set().timed_releases = !s.timed_releases
                         }
-                        yy += 132.;
+                        yy += 70. + dn(62.);
                         p.text("Difficulty number", ix, yy, 16., false, WHITE, Align::Left);
                         p.text(
                             "Etterna score is 4K only, others use osu! stars",
-                            ix + iw,
-                            yy,
+                            if two { ix + iw } else { ix },
+                            yy + sub,
                             14.,
                             false,
                             SOFT,
-                            Align::Right,
+                            if two { Align::Right } else { Align::Left },
                         );
-                        if let Some(n) =
-                            self.ui
-                                .pick(p, ix, yy + 18., iw, &["osu! stars", "Etterna"], s.etterna as usize)
-                        {
+                        if let Some(n) = self.ui.pick(
+                            p,
+                            ix,
+                            yy + 18. + sub,
+                            iw,
+                            &["osu! stars", "Etterna"],
+                            s.etterna as usize,
+                        ) {
                             self.set().etterna = n == 1;
                             self.save()
                         }
-                        yy += 80.;
+                        yy += 80. + sub;
                         p.text("Accuracy", ix, yy, 16., false, WHITE, Align::Left);
                         p.text(
                             if s.osu_acc {
@@ -3790,23 +3507,30 @@ impl Core {
                             } else {
                                 "Wife3, the same as Etterna"
                             },
-                            ix + iw,
-                            yy,
+                            if two { ix + iw } else { ix },
+                            yy + sub,
                             14.,
                             false,
                             SOFT,
-                            Align::Right,
+                            if two { Align::Right } else { Align::Left },
                         );
-                        if let Some(n) = self
-                            .ui
-                            .pick(p, ix, yy + 18., iw, &["osu!", "Etterna"], !s.osu_acc as usize)
+                        if let Some(n) =
+                            self.ui
+                                .pick(p, ix, yy + 18. + sub, iw, &["osu!", "Etterna"], !s.osu_acc as usize)
                         {
                             self.set().osu_acc = n == 0;
                             self.save()
                         }
-                        yy += 76.
+                        yy += 76. + sub
                     }
                     1 => {
+                        if self.ui.button(p, ix, yy, iw, 46., "Open the editor", true) {
+                            p.unclip();
+                            self.ui.x = was.0;
+                            self.ui.y = was.1;
+                            return self.customize();
+                        }
+                        yy += 62.;
                         p.text("Skin", ix, yy + 8., 16., false, WHITE, Align::Left);
                         p.text(
                             if self.skin_wait {
@@ -3824,17 +3548,7 @@ impl Core {
                         yy += 26.;
                         let n = self.st().skins.len() + 1;
                         let lh = 48. + (n.div_ceil(2) as f32 * 44. - 6.).min(302.);
-                        if let Some(id) = self.skin_list(
-                            p,
-                            ix,
-                            yy,
-                            iw - 8.,
-                            lh,
-                            2,
-                            &s.skin,
-                            false,
-                            (if x >= 330. { x } else { x + side + 38. }, x + w),
-                        ) {
+                        if let Some(id) = self.skin_list(p, ix, yy, iw - 8., lh, 2, &s.skin, false, (x, x + w)) {
                             if id != s.skin {
                                 self.set().skin = id;
                                 self.mini = None;
@@ -3848,13 +3562,16 @@ impl Core {
                             self.ui.y = was.1;
                             return self.open_forge();
                         }
-                        if self.ui.button(p, x2, yy, cw, 42., "Export or delete skins", false) {
+                        if self
+                            .ui
+                            .button(p, x2, yy + dn(50.), cw, 42., "Export or delete skins", false)
+                        {
                             p.unclip();
                             self.ui.x = was.0;
                             self.ui.y = was.1;
                             return self.open_skins(None);
                         }
-                        yy += 58.;
+                        yy += 58. + dn(50.);
                         let u = s.look.clone();
                         if let Some(n) = self.ui.slider(
                             p,
@@ -3874,7 +3591,7 @@ impl Core {
                             p,
                             5,
                             x2,
-                            yy,
+                            yy + dn(62.),
                             cw,
                             "Note size",
                             &format!("{size:.0}%"),
@@ -3888,11 +3605,12 @@ impl Core {
                                 l.note = n as f32
                             }
                         }
+                        yy += 62. + dn(62.);
                         if let Some(n) = self.ui.slider(
                             p,
                             6,
                             ix,
-                            yy + 62.,
+                            yy,
                             cw,
                             "Hit line height",
                             &format!("{:.0}%", u.line),
@@ -3904,7 +3622,7 @@ impl Core {
                         if self.ui.toggle(
                             p,
                             x2,
-                            yy + 62.,
+                            yy + dn(62.),
                             cw,
                             "Scroll up",
                             "Notes come from the bottom",
@@ -3913,7 +3631,7 @@ impl Core {
                             edit::flip(&mut self.set().look);
                             self.save()
                         }
-                        yy += 124.;
+                        yy += 62. + dn(62.);
                         if let Some(n) = self.ui.slider(
                             p,
                             7,
@@ -3935,7 +3653,7 @@ impl Core {
                             p,
                             8,
                             x2,
-                            yy,
+                            yy + dn(62.),
                             cw,
                             "Background dim, playing",
                             &if s.back_play > 0 {
@@ -3948,7 +3666,7 @@ impl Core {
                         ) {
                             self.set().back_play = 100 - n as u32
                         }
-                        yy += 62.;
+                        yy += 62. + dn(62.);
                         if self.ui.toggle(
                             p,
                             ix,
@@ -3977,7 +3695,7 @@ impl Core {
                             }
                             if self
                                 .ui
-                                .button(p, x2, yy + 2., cw, 42., "Skin's original file config", false)
+                                .button(p, x2, yy + 2. + dn(54.), cw, 42., "Skin's original file config", false)
                             {
                                 if let Some((id, k)) = self.skin_for.clone() {
                                     if let Some(b) = self.st().skins.iter().find(|s| s.id == id).map(|s| s.look(k)) {
@@ -3994,7 +3712,7 @@ impl Core {
                             self.set().reset_look(Look::default());
                             self.save()
                         }
-                        yy += 60.;
+                        yy += 60. + if u.skinned { dn(54.) } else { 0. };
                         if u.skinned {
                             if self.ui.toggle(
                                 p,
@@ -4018,7 +3736,13 @@ impl Core {
                             self.set().mine = n;
                             self.save()
                         }
-                        yy += 84.
+                        yy += 84.;
+                        if self.ui.button(p, ix, yy, cw, 42., "Turn all off", false) {
+                            self.set().mods = Mods::default();
+                            self.mini = None;
+                            self.save()
+                        }
+                        yy += 58.
                     }
                     3 => {
                         p.text("Window", ix, yy + 10., 16., false, WHITE, Align::Left);
@@ -4126,7 +3850,7 @@ impl Core {
                             p,
                             23,
                             x2,
-                            yy,
+                            yy + dn(62.),
                             cw,
                             "Interface size",
                             &format!("{}%", v.zoom),
@@ -4137,7 +3861,7 @@ impl Core {
                                 self.set().video.zoom = n as u32
                             }
                         }
-                        yy += 62.;
+                        yy += 62. + dn(62.);
                         if self.ui.toggle(
                             p,
                             ix,
@@ -4153,7 +3877,7 @@ impl Core {
                             && self.ui.toggle(
                                 p,
                                 x2,
-                                yy,
+                                yy + dn(60.),
                                 cw,
                                 "Use Vulkan",
                                 if v.vulkan != self.info[1].eq_ignore_ascii_case("vulkan") {
@@ -4166,7 +3890,7 @@ impl Core {
                         {
                             self.set().video.vulkan = !v.vulkan
                         }
-                        yy += 60.;
+                        yy += 60. + if cfg!(windows) { dn(60.) } else { 0. };
                         for t in [
                             format!("Graphics card: {}", self.info[0]),
                             format!("Drawing through: {}, {}", self.info[1], self.info[2]),
@@ -4195,7 +3919,7 @@ impl Core {
                             p,
                             32,
                             x2,
-                            yy,
+                            yy + dn(62.),
                             cw - 100.,
                             "Offset",
                             &format!("{:.0} ms", s.offset),
@@ -4207,15 +3931,16 @@ impl Core {
                         for (i, t) in ["-", "+"].iter().enumerate() {
                             if self
                                 .ui
-                                .button(p, x2 + cw - 84. + i as f32 * 44., yy + 6., 40., 40., t, false)
+                                .button(p, x2 + cw - 84. + i as f32 * 44., yy + 6. + dn(62.), 40., 40., t, false)
                             {
                                 self.set().offset = (s.offset + [-1., 1.][i]).clamp(-200., 200.)
                             }
                         }
+                        yy += 62. + dn(62.);
                         if self.ui.toggle(
                             p,
                             ix,
-                            yy + 62.,
+                            yy,
                             cw,
                             "Play songs in the menu",
                             "Starts at the \"hype\" part of a song",
@@ -4231,7 +3956,7 @@ impl Core {
                         if self.ui.toggle(
                             p,
                             x2,
-                            yy + 62.,
+                            yy + dn(60.),
                             cw,
                             "Keep normal pitch",
                             "Off: faster songs sound higher",
@@ -4244,7 +3969,7 @@ impl Core {
                                 self.music(Some(t))
                             }
                         }
-                        yy += 122.;
+                        yy += 60. + dn(60.);
                         let (d, b) = self.audio.delay();
                         for t in [
                             format!("Sound device: {}, {} Hz", self.audio.device().0, self.audio.device().1),
@@ -4312,9 +4037,13 @@ impl Core {
                         if self.ui.button(p, ix, yy + 28., cw, 46., "Add files", true) {
                             self.browse()
                         }
-                        if self.ui.button(p, x2, yy + 28., cw, 46., "Add a folder", false) {
+                        if self
+                            .ui
+                            .button(p, x2, yy + 28. + dn(54.), cw, 46., "Add a folder", false)
+                        {
                             self.browse_folder()
                         }
+                        yy += dn(54.);
                         p.text_in(
                             "Drop these supported files to load songs and skins: .osz, .qp, .osk, .qs, .zip, .7z and folders.",
                             ix,
@@ -4554,7 +4283,6 @@ impl Core {
                     let f = PathBuf::from(f);
                     self.save_backup(Some(f))
                 }
-                ("openexport", _) => self.popup = Popup::Export,
                 ("pic", f) => self.new_back(std::path::Path::new(f)),
                 ("rclick", _) => self.ui.rclick = true,
                 ("rhold", _) => {
@@ -4585,10 +4313,7 @@ impl Core {
                     self.export_to(id, game)
                 }
                 ("filter", _) => self.popup = Popup::Filter,
-                ("more", _) => {
-                    self.popup = Popup::More;
-                    self.sure = None
-                }
+                ("more", _) => self.open_ctx(context::Ctx::More(self.song, self.pick()), 600., 300.),
                 ("compose", _) => {
                     let c = self.pick();
                     self.compose(c)
@@ -4671,9 +4396,10 @@ fn score(p: &mut Pen, r: &Record, x: f32, y: f32, more: &str, osu: bool) {
     p.text(&(t + more), x + gw + 20., y + 62., 16., false, WHITE, Align::Left)
 }
 
+const MODS_TAB: usize = 2;
 const TABS: [&str; 9] = [
     "Gameplay",
-    "Look",
+    "Customize",
     "Mods",
     "Video",
     "Sound",

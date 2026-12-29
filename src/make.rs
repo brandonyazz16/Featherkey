@@ -5,14 +5,6 @@ use crate::{
     skin::Skin,
 };
 
-#[derive(Clone, PartialEq)]
-pub enum Ctx {
-    Song(usize),
-    Chart(usize, usize),
-    Pack(String),
-    Skin(String),
-}
-
 const GAMES: [(&str, To); 4] = [
     ("osu!", To::Osu),
     ("Quaver", To::Quaver),
@@ -43,8 +35,10 @@ pub struct Make {
 impl Core {
     /// The text box that is taking letters right now.
     pub(super) fn text_box(&mut self) -> Option<&mut String> {
+        if self.context_menu.is_some() {
+            return self.ctx_typing.then_some(&mut self.box_text);
+        }
         match self.popup {
-            Popup::Folder => Some(&mut self.box_text),
             Popup::Forge if self.make.naming => Some(&mut self.make.name),
             Popup::Forge | Popup::Skins => Some(&mut self.skin_query),
             Popup::Settings | Popup::None if self.skin_typing => Some(&mut self.skin_query),
@@ -52,7 +46,7 @@ impl Core {
         }
     }
     pub(super) fn boxed(&self) -> bool {
-        matches!(self.popup, Popup::Folder | Popup::Forge | Popup::Skins)
+        matches!(self.popup, Popup::Forge | Popup::Skins)
             || (matches!(self.popup, Popup::Settings | Popup::None) && self.skin_typing)
     }
 
@@ -224,7 +218,7 @@ impl Core {
                     self.peek_at(id, clear.0, clear.1)
                 }
                 if self.ui.rclick && !id.is_empty() {
-                    self.context_menu = Some((Ctx::Skin(id.to_string()), self.ui.x, self.ui.y))
+                    self.open_ctx(context::Ctx::Skin(id.to_string()), self.ui.x, self.ui.y)
                 }
             }
             if over && self.ui.click(bx, by, bw, 38.) {
@@ -250,11 +244,11 @@ impl Core {
         self.ui.pressed = false
     }
     pub(super) fn skins_box(&mut self, p: &mut Pen) {
-        let (x, y, w, h) = self.popup_box(p, 640., 700.);
+        let (x, y, w, h) = self.side_box(p, 0.);
         let (ix, iw) = (x + 28., w - 56.);
         p.text("Your skins", ix, y + 38., 28., true, WHITE, Align::Left);
         let n = self.ticked.len();
-        if self.ui.button(p, x + w - 28. - 80., y + 16., 80., 44., "Close", false) {
+        if self.ui.button(p, x + w - 28. - 80., y + 16., 80., 44., "Back", false) {
             return self.close();
         }
         let t = if n > 0 {
@@ -485,10 +479,10 @@ impl Core {
         }
     }
     pub(super) fn forge_box(&mut self, p: &mut Pen) {
-        let (x, y, w, h) = self.popup_box(p, 1000., 720.);
+        let (x, y, w, h) = self.side_box(p, 860.);
         let (ix, iw) = (x + 24., w - 48.);
         p.text("Create your own skin", ix, y + 36., 26., true, WHITE, Align::Left);
-        if self.ui.button(p, x + w - 24. - 80., y + 14., 80., 44., "Close", false) {
+        if self.ui.button(p, x + w - 24. - 80., y + 14., 80., 44., "Back", false) {
             return self.close();
         }
         let (top, bot) = (y + 74., y + h - 76.);
@@ -913,248 +907,6 @@ impl Core {
         self.toast = Some((m, Instant::now()))
     }
 
-    // ---- the right-click menu
-    pub(super) fn ctx_menu(&mut self, p: &mut Pen) {
-        let Some((what, mx, my)) = self.context_menu.clone() else {
-            return;
-        };
-        let st = self.st();
-        let ok = match &what {
-            Ctx::Song(i) => *i < st.songs.len(),
-            Ctx::Chart(i, j) => st.songs.get(*i).map_or(false, |s| *j < s.charts.len()),
-            Ctx::Pack(_) => true,
-            Ctx::Skin(id) => st.skins.iter().any(|s| s.id == *id),
-        };
-        if !ok || self.scene != Scene::Menu {
-            self.context_menu = None;
-            return;
-        }
-        let has = |l: &Vec<String>, x: &str| l.iter().any(|y| y == x);
-        let (title, items): (String, Vec<(&str, u8)>) = match &what {
-            Ctx::Song(i) => {
-                let s = &st.songs[*i];
-                let mut l = vec![
-                    ("Play", 0),
-                    ("Watch autoplay", 1),
-                    ("Edit chart", 2),
-                    (
-                        if has(&st.settings.starred, &s.id) {
-                            "Remove star"
-                        } else {
-                            "Star"
-                        },
-                        3,
-                    ),
-                    (
-                        if has(&st.settings.pinned, &s.id) {
-                            "Unpin"
-                        } else {
-                            "Pin to the top"
-                        },
-                        4,
-                    ),
-                    ("Move to folder", 5),
-                    ("Export", 6),
-                ];
-                if s.id.starts_with("own") {
-                    l.push(("Delete song", 9))
-                }
-                (s.title.clone(), l)
-            }
-            Ctx::Chart(i, j) => {
-                let s = &st.songs[*i];
-                let c = &s.charts[*j];
-                let mut l = vec![
-                    ("Play", 0),
-                    ("Watch autoplay", 1),
-                    (if c.editable { "Edit chart" } else { "Edit a copy" }, 2),
-                    ("Export this chart", 7),
-                ];
-                if c.editable {
-                    l.push(("Delete chart", 9))
-                }
-                (format!("{}K {}", c.keys, c.name), l)
-            }
-            Ctx::Pack(n) => (
-                tail(n).into(),
-                vec![
-                    (if self.is_open(n) { "Close" } else { "Open" }, 0),
-                    (
-                        if has(&st.settings.pinned, &format!("pack:{n}")) {
-                            "Unpin"
-                        } else {
-                            "Pin to the top"
-                        },
-                        4,
-                    ),
-                    ("Rename or move", 5),
-                    ("Remove folder, keep songs", 8),
-                    ("Delete folder and songs", 9),
-                ],
-            ),
-            Ctx::Skin(id) => (
-                st.skins
-                    .iter()
-                    .find(|s| s.id == *id)
-                    .map_or(String::new(), |s| s.name.clone()),
-                vec![
-                    ("Use this skin", 0),
-                    ("Customize it", 2),
-                    ("Export for osu!", 6),
-                    ("Export for Quaver", 7),
-                    ("Export for Etterna", 8),
-                    ("Export as it was", 10),
-                    ("Delete skin", 9),
-                ],
-            ),
-        };
-        let sure = self.sure.map_or(false, |t| t.elapsed() < Duration::from_secs(4));
-        let w = 236.;
-        let h = 40. + items.len() as f32 * 38. + 8.;
-        let (x, y) = (
-            mx.min(p.width() - w - 8.),
-            if my + h > p.height() - 8. { (my - h).max(8.) } else { my },
-        );
-        p.round(x, y, w, h, 8., PANEL);
-        p.outline(x, y, w, h, 8., 1.5, grey(90));
-        p.text_in(&title, x + 14., y + 21., w - 28., 13.5, false, SOFT);
-        let mut pick = None;
-        for (n, (t, k)) in items.iter().enumerate() {
-            let iy = y + 40. + n as f32 * 38.;
-            if self.ui.over(x + 6., iy, w - 12., 36.) {
-                p.round(x + 6., iy, w - 12., 36., 6., LINE);
-                self.ui.hand = true;
-                if self.ui.released {
-                    pick = Some(*k)
-                }
-            }
-            let t = if *k == 9 && sure && matches!(what, Ctx::Pack(_)) {
-                "Really delete all of it?"
-            } else {
-                t
-            };
-            p.text(t, x + 16., iy + 18., 16., false, WHITE, Align::Left)
-        }
-        let Some(k) = pick else {
-            if (self.ui.pressed || self.ui.rclick) && !self.ui.over(x, y, w, h) && !self.ctx_new {
-                self.context_menu = None
-            }
-            self.ctx_new = false;
-            return;
-        };
-        if k == 9 {
-            if let Ctx::Pack(_) = &what {
-                if !sure {
-                    self.sure = Some(Instant::now());
-                    return;
-                }
-            }
-        }
-        self.context_menu = None;
-        self.sure = None;
-        self.ui.released = false;
-        self.ui.pressed = false;
-        match what {
-            Ctx::Song(i) => {
-                let here = i == self.song;
-                if !here && !matches!(k, 3 | 4 | 9) {
-                    let a = self.alike(i);
-                    self.select(i, a)
-                }
-                match k {
-                    0 | 1 => self.start(k == 1),
-                    2 => self.edit_soon(),
-                    3 | 4 => {
-                        let id = self.st().songs[i].id.clone();
-                        self.mark(k == 3, id)
-                    }
-                    5 => {
-                        self.box_in = {
-                            let st = self.st();
-                            st.folder_of(&st.songs[i])
-                        };
-                        self.popup = Popup::Move
-                    }
-                    6 => {
-                        self.one = false;
-                        self.popup = Popup::Export
-                    }
-                    _ => {
-                        let t = self.st().songs[i].title.clone();
-                        self.delete_songs(vec![i], t)
-                    }
-                }
-            }
-            Ctx::Chart(i, j) => {
-                if k != 9 && (i != self.song || j != self.pick()) {
-                    self.select(i, j)
-                }
-                match k {
-                    0 | 1 => self.start(k == 1),
-                    2 => self.edit_soon(),
-                    7 => {
-                        self.one = true;
-                        self.popup = Popup::Export
-                    }
-                    _ => self.delete_chart(i, j),
-                }
-            }
-            Ctx::Pack(n) => match k {
-                0 => self.toggle(&n),
-                4 => self.mark(false, format!("pack:{n}")),
-                5 => {
-                    self.popup = Popup::Folder;
-                    self.box_text = tail(&n).into();
-                    self.box_in = up(&n);
-                    self.box_of = Some(n)
-                }
-                8 => {
-                    self.move_path(&n, &up(&n));
-                    self.save();
-                    self.layout();
-                    self.centre()
-                }
-                _ => {
-                    let l: Vec<usize> = {
-                        let st = self.st();
-                        (0..st.songs.len())
-                            .filter(|&i| inside(&st.folder_of(&st.songs[i]), &n))
-                            .collect()
-                    };
-                    let c = l.len();
-                    self.delete_songs(
-                        l,
-                        format!("{} with {c} song{}", tail(&n), if c == 1 { "" } else { "s" }),
-                    );
-                    let s = self.set();
-                    s.folders.retain(|f| !inside(f, &n));
-                    self.save();
-                    self.layout();
-                    self.centre()
-                }
-            },
-            Ctx::Skin(id) => match k {
-                0 | 2 => {
-                    self.set().skin = id;
-                    self.mini = None;
-                    self.save();
-                    if k == 2 {
-                        self.close();
-                        self.customize()
-                    }
-                }
-                6 => self.export_to(id, To::Osu),
-                7 => self.export_to(id, To::Quaver),
-                8 => self.export_to(id, To::Etterna),
-                10 => self.export_skins(vec![id], To::AsItWas, None),
-                _ => {
-                    self.ticked.remove(&id);
-                    self.delete_skins(vec![id])
-                }
-            },
-        }
-    }
-
     /// Plays as soon as the song is loaded.
     pub(super) fn start(&mut self, auto: bool) {
         if self.pcm.is_some() {
@@ -1164,7 +916,7 @@ impl Core {
         }
     }
 
-    fn edit_soon(&mut self) {
+    pub(super) fn edit_soon(&mut self) {
         if self.pcm.is_some() {
             let c = self.pick();
             self.compose(c)

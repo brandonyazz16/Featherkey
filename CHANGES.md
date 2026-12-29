@@ -1,3 +1,7 @@
+## 1.0.16
+Right click asks everything right there now: move to a folder, make a new folder, rename, export. No pop-ups. The More button too.
+Settings is a panel on the right, over half the window. Mods and Customize are in there.
+
 ## 1.0.15
 The frame rate was on top of your rating. It is in the bottom right now, over everything, on every screen.
 The judgments in previews go down to Miss and back up like a wave, late and then early. They can be turned off in Customize.
