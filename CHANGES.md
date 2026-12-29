@@ -1,3 +1,6 @@
+## 1.0.24
+Last run and Best run in the menu look like the end screen now, with the score of the run.
+
 ## 1.0.23
 Skins can have a star too, and the star beside the search shows only those.
 

@@ -162,33 +162,26 @@ impl Core {
         };
         let mods = r.mods.names();
         let head = format!(
-            "{}, {:.2}x, judge {}{}{}",
+            "{}, judge {}{}{}",
             when(r.at),
-            r.rate,
             r.judge,
             if r.timed_releases { ", timed releases" } else { "" },
             if mods.is_empty() { mods } else { format!(", {mods}") }
         );
-        p.text_in(&head, x + 330., y + 20., (w - 330.).max(40.), 15.5, false, soft);
-        let (yy, hh) = (y + 56., (h - 56.).min(430.));
-        if hh < 70. {
+        // no room for everything here, so the whole run is one click away
+        let small = h - 50. < SHEET || w < 440.;
+        let room = w - 330. - if small { 100. } else { 0. };
+        p.text_in(&head, x + 330., y + 20., room.max(40.), 15.5, false, soft);
+        let (yy, hh) = (y + 50., (h - 50.).min(560.));
+        if hh < 50. {
             return;
         }
-        let wide = w > 560.;
-        let half = if wide { w * 0.42 - 16. } else { w };
-        score(p, &r, x, yy, "", osu);
-        // no room for everything here, so the whole run is one click away
-        if (!wide || hh <= 250.) && self.ui.button(p, x + w - 90., yy + 12., 90., 40., "Details", false) {
+        let keys = self.st().songs[self.song].charts[self.pick()].keys;
+        let worth = self.worth_of(&r, true);
+        sheet(p, &r, keys, worth, &average(&r), osu, self.glass, (x, yy, w, hh));
+        if small && self.ui.button(p, x + w - 90., y, 90., 40., "Details", false) {
             let key = Store::key(&self.st().songs[self.song], self.pick());
-            return self.open_run(&Line::of(&key, &r));
-        }
-        if hh > 250. {
-            field::counts(p, &r.counts, x, yy + 96., half, 25.)
-        }
-        if wide {
-            let px = x + half + 32.;
-            field::plot(p, &r, px, yy, w - half - 32., hh - 26.);
-            p.text(&average(&r), px, yy + hh - 10., 14., false, soft, Align::Left)
+            self.open_run(&Line::of(&key, &r))
         }
     }
 

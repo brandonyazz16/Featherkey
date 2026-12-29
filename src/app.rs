@@ -2355,6 +2355,22 @@ impl Core {
         }
     }
 
+    /// What a run on this chart is worth. It takes a moment, so it is worked out beside the game.
+    fn worth_of(&mut self, r: &Record, counts: bool) -> Option<f32> {
+        if self.worth.0 != r.at {
+            self.worth = (r.at, None);
+            if counts {
+                let (run, tx) = (r.clone(), self.news.0.clone());
+                let c = &self.st().songs[self.song].charts[self.pick()];
+                let (keys, notes) = (c.keys, c.notes.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(News::Worth(run.at, crate::player::worth(&run, keys, &notes)));
+                });
+            }
+        }
+        self.worth.1
+    }
+
     fn done_screen(&mut self, p: &mut Pen) {
         let (w, h) = (p.width(), p.height());
         p.rect(0., 0., w, h, BLACK);
@@ -2374,18 +2390,7 @@ impl Core {
                 playable: true,
             }
         });
-        if self.worth.0 != r.at {
-            self.worth = (r.at, None);
-            if now.playable && !auto {
-                let (run, tx) = (r.clone(), self.news.0.clone());
-                let c = &self.st().songs[self.song].charts[self.pick()];
-                let (keys, notes) = (c.keys, c.notes.clone());
-                std::thread::spawn(move || {
-                    let _ = tx.send(News::Worth(run.at, crate::player::worth(&run, keys, &notes)));
-                });
-            }
-        }
-        let worth = self.worth.1;
+        let worth = self.worth_of(&r, now.playable && !auto);
         let osu = self.cfg().osu_acc;
         let bw = (w - 48.).min(1280.);
         let x = (w - bw) / 2.;
@@ -2418,48 +2423,12 @@ impl Core {
         }
         p.text_in(&what, x, y + 62., bw, 15., false, SOFT);
         y += 84.;
-        // on the left how you did, on the right the graph
-        let lw = (bw * 0.4).clamp(300., 460.);
-        let (gap, pad) = (10., 18.);
-        let shown = r.shown(osu);
-        let grade = if r.failed.is_some() { "F" } else { mark(shown, osu) };
-        let (big, small) = (62., 46.);
-        let long = p.text_width(grade, big, true) + 18. + p.text_width(&pct(shown), small, false);
-        let fit = ((lw - pad * 2.) / long).min(1.);
-        p.round(x, y, lw, 92., 8., PANEL);
-        p.text(grade, x + pad, y + 47., big * fit, true, WHITE, Align::Left);
-        let gx = x + pad + p.text_width(grade, big * fit, true) + 18. * fit;
-        p.text(&pct(shown), gx, y + 48., small * fit, false, WHITE, Align::Left);
-        let half = (lw - gap) / 2.;
-        // like Etterna, which only has it for 4 keys
-        let score = match worth {
-            Some(v) => format!("{v:.2}"),
-            None if now.keys != 4 => "4K only".into(),
-            None => "-".into(),
-        };
-        let yy = y + 92. + gap;
-        for (i, (name, value)) in [("Score", score), ("Rate", format!("{:.2}x", r.rate))]
-            .into_iter()
-            .enumerate()
-        {
-            let bx = x + i as f32 * (half + gap);
-            p.round(bx, yy, half, 70., 8., PANEL);
-            p.text(name, bx + pad, yy + 19., 14., false, SOFT, Align::Left);
-            p.text(&value, bx + pad, yy + 46., 28., true, WHITE, Align::Left)
-        }
-        let yy = yy + 70. + gap;
-        let step = (y + tall - yy - 16.) / 6.;
-        p.round(x, yy, lw, y + tall - yy, 8., PANEL);
-        field::counts(p, &r.counts, x + pad, yy + 8., lw - pad * 2., step);
-        let (px, pw) = (x + lw + gap, bw - lw - gap);
-        p.round(px, y, pw, tall, 8., PANEL);
-        field::plot(p, &r, px + pad, y + pad, pw - pad - 6., tall - pad - 44.);
         let note = if self.message.is_empty() {
             average(&r)
         } else {
             self.message.clone()
         };
-        p.text_in(&note, px + pad, y + tall - 22., pw - pad * 2., 14.5, false, SOFT);
+        sheet(p, &r, now.keys, worth, &note, osu, 1., (x, y, bw, tall));
         y += tall + 16.;
         // an old run was played with the offset from back then
         let fix = old.is_none() && !auto && r.hits.len() >= 20 && r.mean.abs() >= 0.003;
@@ -4542,20 +4511,83 @@ fn mark(v: f64, osu: bool) -> &'static str {
     }
 }
 
-fn score(p: &mut Pen, r: &Record, x: f32, y: f32, more: &str, osu: bool) {
-    let v = r.shown(osu);
-    let g = if r.failed.is_some() { "F" } else { mark(v, osu) };
-    p.text(g, x, y + 38., 80., true, WHITE, Align::Left);
-    let gw = p.text_width(g, 80., true);
-    p.text(&pct(v), x + gw + 20., y + 30., 38., false, WHITE, Align::Left);
-    let mut t = format!("Best combo {}", r.best_combo);
-    if r.drops > 0 {
-        t += &format!(", {} dropped", r.drops)
+/// The least height a whole run fits in.
+const SHEET: f32 = 236.;
+
+/// A run: the grade, its score and the speed, how often you got what, and beside it the graph. When there is little room,
+/// only the first three, in a row.
+fn sheet(
+    p: &mut Pen,
+    r: &Record,
+    keys: usize,
+    worth: Option<f32>,
+    note: &str,
+    osu: bool,
+    glass: f32,
+    (x, y, w, h): (f32, f32, f32, f32),
+) {
+    let back = alpha(PANEL, glass);
+    let soft = if glass < 1. { grey(200) } else { SOFT };
+    let shown = r.shown(osu);
+    let grade = if r.failed.is_some() { "F" } else { mark(shown, osu) };
+    // like Etterna, which only has it for 4 keys
+    let score = match worth {
+        Some(v) => format!("{v:.2}"),
+        None if keys != 4 => "4K only".into(),
+        None => "-".into(),
+    };
+    let facts = [("Score", score), ("Rate", format!("{:.2}x", r.rate))];
+    let (gap, pad) = if h < 340. { (6., 12.) } else { (10., 18.) };
+    let head = |p: &mut Pen, x: f32, y: f32, w: f32, h: f32| {
+        let (big, small) = (h * 0.67, h * 0.5);
+        let long = p.text_width(grade, big, true) + big * 0.3 + p.text_width(&pct(shown), small, false);
+        let fit = ((w - pad * 2.) / long).min(1.);
+        p.round(x, y, w, h, 8., back);
+        p.text(grade, x + pad, y + h * 0.51, big * fit, true, WHITE, Align::Left);
+        let left = x + pad + p.text_width(grade, big * fit, true) + big * 0.3 * fit;
+        p.text(&pct(shown), left, y + h * 0.52, small * fit, false, WHITE, Align::Left)
+    };
+    let fact = |p: &mut Pen, i: usize, x: f32, y: f32, w: f32, h: f32| {
+        let (name, value) = &facts[i];
+        p.round(x, y, w, h, 8., back);
+        p.text(
+            name,
+            x + pad,
+            y + h * 0.27,
+            (h * 0.2).clamp(12., 14.),
+            false,
+            soft,
+            Align::Left,
+        );
+        p.text_in(value, x + pad, y + h * 0.66, w - pad * 2., h * 0.4, true, WHITE)
+    };
+    if h < SHEET || w < 440. {
+        let h = h.min(74.);
+        let small = (w - gap * 2.) * 0.24;
+        let wide = w - (small + gap) * 2.;
+        head(p, x, y, wide, h);
+        for i in 0..2 {
+            fact(p, i, x + wide + gap + i as f32 * (small + gap), y, small, h)
+        }
+        return;
     }
-    if let Some(f) = r.failed {
-        t += &format!(", failed at {}", clock(f / r.rate))
+    let lw = (w * 0.4).clamp(240., 460.);
+    let (top, middle) = ((h * 0.2).clamp(54., 92.), (h * 0.16).clamp(46., 70.));
+    head(p, x, y, lw, top);
+    let half = (lw - gap) / 2.;
+    for i in 0..2 {
+        fact(p, i, x + i as f32 * (half + gap), y + top + gap, half, middle)
     }
-    p.text(&(t + more), x + gw + 20., y + 62., 16., false, WHITE, Align::Left)
+    let at = y + top + middle + gap * 2.;
+    let room = y + h - at;
+    p.round(x, at, lw, room, 8., back);
+    let edge = if h < 340. { 4. } else { 8. };
+    field::counts(p, &r.counts, x + pad, at + edge, lw - pad * 2., (room - edge * 2.) / 6.);
+    let (px, pw) = (x + lw + gap, w - lw - gap);
+    let foot = if h < 340. { 30. } else { 44. };
+    p.round(px, y, pw, h, 8., back);
+    field::plot(p, r, px + pad, y + pad, pw - pad - 6., h - pad - foot);
+    p.text_in(note, px + pad, y + h - foot / 2., pw - pad * 2., 14.5, false, soft)
 }
 
 const MODS_TAB: usize = 2;
