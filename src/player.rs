@@ -2,7 +2,7 @@
 //! you hit it, and the best ones come to one number.
 use crate::{
     chart::Note,
-    game::Windows,
+    game::{Mods, Windows},
     history::Line,
     msd,
     store::{Record, Store},
@@ -46,8 +46,24 @@ struct Rated {
 
 /// Etterna only has a rating for 4 keys, and none for runs with mods that change the notes.
 fn counts(line: &Line) -> bool {
-    let m = &line.mods;
-    !line.failed && !m.random && !m.noholds && !m.fullholds && line.chart().1 == 4
+    !line.failed && fits(line.chart().1, &line.mods)
+}
+
+fn fits(keys: usize, m: &Mods) -> bool {
+    keys == 4 && !m.random && !m.noholds && !m.fullholds
+}
+
+/// What one run is worth. None for the ones Etterna has no rating for, and for runs you left early.
+pub fn worth(r: &Record, keys: usize, notes: &[Note]) -> Option<f32> {
+    if r.failed.is_some() || !fits(keys, &r.mods) || r.hits.is_empty() || r.hits.len() < notes.len() {
+        return None;
+    }
+    let score = on_judge_4(r);
+    Some(if score > 0. {
+        msd::run_rating(notes, r.rate, score)[0]
+    } else {
+        0.
+    })
 }
 
 /// The score a run would have on judge 4, from 0 to 1. Etterna compares runs that way, whatever they were played on.

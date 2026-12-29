@@ -100,6 +100,7 @@ enum News {
     Art(String, [Option<skin::Image>; 2]),
     Rated(Box<crate::player::Player>),
     Update(crate::update::Found),
+    Worth(f64, Option<f32>),
     /// The answer to "Check for updates".
     Checked(Result<Option<crate::update::Found>, String>),
     Updated(Result<PathBuf, String>),
@@ -301,6 +302,8 @@ struct Core {
     checked: String,
     /// When a log was copied.
     copied: Option<Instant>,
+    /// What the run on the end screen is worth, and when it was played.
+    worth: (f64, Option<f32>),
     sure: Option<Instant>,
     shot: Option<(u32, String)>,
     script: Vec<String>,
@@ -508,6 +511,7 @@ impl Core {
             box_text: String::new(),
             checked: String::new(),
             copied: None,
+            worth: (0., None),
             sure: None,
             shot: None,
             script,
@@ -2073,6 +2077,11 @@ impl Core {
                         self.popup = Popup::Update
                     }
                 }
+                News::Worth(at, v) => {
+                    if self.worth.0 == at {
+                        self.worth.1 = v
+                    }
+                }
                 News::Checked(Ok(None)) => self.checked = "You have the newest version".into(),
                 News::Checked(Err(e)) => self.checked = e,
                 News::Updated(Ok(exe)) => {
@@ -2362,45 +2371,93 @@ impl Core {
                 playable: true,
             }
         });
-        let bw = (w - 48.).min(980.);
+        if self.worth.0 != r.at {
+            self.worth = (r.at, None);
+            if now.playable && !auto {
+                let (run, tx) = (r.clone(), self.news.0.clone());
+                let c = &self.st().songs[self.song].charts[self.pick()];
+                let (keys, notes) = (c.keys, c.notes.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(News::Worth(run.at, crate::player::worth(&run, keys, &notes)));
+                });
+            }
+        }
+        let worth = self.worth.1;
+        let osu = self.cfg().osu_acc;
+        let bw = (w - 48.).min(1280.);
         let x = (w - bw) / 2.;
-        let mut y = (h / 2. - 250.).max(20.);
+        // title, the run, buttons
+        let tall = (h - 84. - 74. - 40.).clamp(340., 600.);
+        let mut y = ((h - 84. - tall - 74.) / 2.).max(12.);
         p.text_in(&now.title, x, y + 26., bw, 44., true, WHITE);
+        let mut what = format!("{}K {}, judge {}", now.keys, now.name, r.judge);
+        if r.timed_releases {
+            what += ", timed releases"
+        }
         let m = r.mods.names();
-        let what = format!(
-            "{}K {}, {:.2}x, judge {}{}{}",
-            now.keys,
-            now.name,
-            r.rate,
-            r.judge,
-            if r.timed_releases { ", timed releases" } else { "" },
-            if m.is_empty() { m } else { format!(", {m}") }
-        );
-        let what = match &old {
-            Some(_) => format!("{}. {what}", when(r.at)),
-            None => what,
+        if !m.is_empty() {
+            what += &format!(", {m}")
+        }
+        what += &format!(", best combo {}", r.best_combo);
+        if r.drops > 0 {
+            what += &format!(", {} dropped", r.drops)
+        }
+        if let Some(f) = r.failed {
+            what += &format!(", failed at {}", clock(f / r.rate))
+        }
+        if auto {
+            what += ", played by the computer"
+        } else if new {
+            what += ", new best"
+        }
+        if old.is_some() {
+            what = format!("{}. {what}", when(r.at))
+        }
+        p.text_in(&what, x, y + 62., bw, 15., false, SOFT);
+        y += 84.;
+        // on the left how you did, on the right the graph
+        let lw = (bw * 0.4).clamp(300., 460.);
+        let (gap, pad) = (10., 18.);
+        let shown = r.shown(osu);
+        let grade = if r.failed.is_some() { "F" } else { mark(shown, osu) };
+        let (big, small) = (62., 46.);
+        let long = p.text_width(grade, big, true) + 18. + p.text_width(&pct(shown), small, false);
+        let fit = ((lw - pad * 2.) / long).min(1.);
+        p.round(x, y, lw, 92., 8., PANEL);
+        p.text(grade, x + pad, y + 47., big * fit, true, WHITE, Align::Left);
+        let gx = x + pad + p.text_width(grade, big * fit, true) + 18. * fit;
+        p.text(&pct(shown), gx, y + 48., small * fit, false, WHITE, Align::Left);
+        let half = (lw - gap) / 2.;
+        // like Etterna, which only has it for 4 keys
+        let score = match worth {
+            Some(v) => format!("{v:.2}"),
+            None if now.keys != 4 => "4K only".into(),
+            None => "-".into(),
         };
-        p.text(&what, x, y + 64., 15., false, SOFT, Align::Left);
-        y += 100.;
-        let half = (bw - 36.) / 2.;
-        score(
-            p,
-            &r,
-            x,
-            y,
-            if auto {
-                ", played by the computer"
-            } else if new {
-                ", new best"
-            } else {
-                ""
-            },
-            st.settings.osu_acc,
-        );
-        field::counts(p, &r.counts, x, y + 104., half, 29.);
-        field::plot(p, &r, x + half + 36., y, half, 278.);
-        p.text(&average(&r), x + half + 36., y + 294., 14.5, false, SOFT, Align::Left);
-        y += 326.;
+        let yy = y + 92. + gap;
+        for (i, (name, value)) in [("Score", score), ("Rate", format!("{:.2}x", r.rate))]
+            .into_iter()
+            .enumerate()
+        {
+            let bx = x + i as f32 * (half + gap);
+            p.round(bx, yy, half, 70., 8., PANEL);
+            p.text(name, bx + pad, yy + 19., 14., false, SOFT, Align::Left);
+            p.text(&value, bx + pad, yy + 46., 28., true, WHITE, Align::Left)
+        }
+        let yy = yy + 70. + gap;
+        let step = (y + tall - yy - 16.) / 6.;
+        p.round(x, yy, lw, y + tall - yy, 8., PANEL);
+        field::counts(p, &r.counts, x + pad, yy + 8., lw - pad * 2., step);
+        let (px, pw) = (x + lw + gap, bw - lw - gap);
+        p.round(px, y, pw, tall, 8., PANEL);
+        field::plot(p, &r, px + pad, y + pad, pw - pad - 6., tall - pad - 44.);
+        let note = if self.message.is_empty() {
+            average(&r)
+        } else {
+            self.message.clone()
+        };
+        p.text_in(&note, px + pad, y + tall - 22., pw - pad * 2., 14.5, false, SOFT);
+        y += tall + 16.;
         // an old run was played with the offset from back then
         let fix = old.is_none() && !auto && r.hits.len() >= 20 && r.mean.abs() >= 0.003;
         let menu_w = 90.;
@@ -2434,10 +2491,6 @@ impl Core {
         }
         if self.ui.button(p, x + bw - menu_w, y, menu_w, 50., "Menu", false) {
             self.menu()
-        }
-        if !self.message.is_empty() {
-            let t = self.message.clone();
-            p.text(&t, x, y + 74., 15., false, SOFT, Align::Left)
         }
     }
 

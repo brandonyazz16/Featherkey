@@ -1,3 +1,6 @@
+## 1.0.20
+A run in detail has a new look: a big graph, and a score for that run, rated like Etterna does it.
+
 ## 1.0.19
 Ctrl+C, Ctrl+X and Ctrl+V work wherever you can type. The error log has a Copy button.
 
