@@ -65,7 +65,7 @@ impl Line {
         (&self.key, 4, "")
     }
 
-    fn write(&self) -> String {
+    pub(crate) fn write(&self) -> String {
         json!([
             self.file,
             self.key,
@@ -113,11 +113,11 @@ fn json_of(path: &Path) -> Option<Value> {
 }
 
 impl Store {
-    fn past_file(&self, file: &str) -> PathBuf {
+    pub(crate) fn past_file(&self, file: &str) -> PathBuf {
         self.dir.join("history").join(format!("{file}.json"))
     }
 
-    fn past_list(&self) -> PathBuf {
+    pub(crate) fn past_list(&self) -> PathBuf {
         self.dir.join("history").join("list.txt")
     }
 

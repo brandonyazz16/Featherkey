@@ -168,7 +168,7 @@ pub fn tidy_notes(mut l: Vec<(f64, i64, f64)>, keys: usize) -> Vec<Note> {
 }
 
 /// Drops tempo lines that change nothing.
-fn tidy_bpm(mut l: Vec<Tempo>) -> Vec<Tempo> {
+pub fn tidy_bpm(mut l: Vec<Tempo>) -> Vec<Tempo> {
     l.retain(|s| s.at.is_finite() && s.bpm > 0. && s.bpm.is_finite());
     l.sort_by(|a, b| a.at.total_cmp(&b.at));
     let mut o: Vec<Tempo> = vec![];
@@ -1182,6 +1182,8 @@ impl Store {
         struct Group {
             key: String,
             title: String,
+            /// Its own name and folder, when it came with others.
+            set: Option<(String, String)>,
             artist: String,
             audio: usize,
             art: [Option<usize>; 2],
@@ -1300,6 +1302,7 @@ impl Store {
                     groups.push(Group {
                         key,
                         title: if t.is_empty() { stem(&list[a].path) } else { t },
+                        set: None,
                         artist: clean(&x.artist),
                         audio: a,
                         art,
@@ -1334,7 +1337,49 @@ impl Store {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
         let total = groups.len();
-        let packs: Vec<String> = groups.iter().map(|g| g.pack.clone()).collect();
+        let home_of = |g: &Group| dir_of(&g.from[0].0).to_string();
+        let packs: HashSet<(String, String)> = groups.iter().map(|g| (g.pack.clone(), home_of(g))).collect();
+        // songs that came as one, by the folder their files were in
+        let mut sets: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, g) in groups.iter().enumerate() {
+            sets.entry(home_of(g)).or_default().push(i)
+        }
+        for (dir, l) in sets.into_iter().filter(|x| x.1.len() > 1) {
+            let mut titles: Vec<(String, Vec<usize>)> = vec![];
+            for i in l {
+                let t = groups[i].title.clone();
+                match titles.iter_mut().find(|x| x.0 == t) {
+                    Some(x) => x.1.push(i),
+                    None => titles.push((t, vec![i])),
+                }
+            }
+            let most = titles.iter().max_by_key(|x| x.1.len()).unwrap();
+            let folder = if most.1.len() > 1 {
+                most.0.clone()
+            } else if titles.len() > 2 {
+                let name = dir.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+                clean(name.trim_start_matches(|c: char| c.is_ascii_digit()))
+            } else {
+                continue;
+            };
+            if folder.is_empty() {
+                continue;
+            }
+            for (title, l) in titles {
+                let charts: Vec<Vec<String>> = l
+                    .iter()
+                    .map(|&i| groups[i].charts.iter().map(|c| c.name.clone()).collect())
+                    .collect();
+                let names = if l.len() > 1 {
+                    crate::sets::names(&title, &charts)
+                } else {
+                    vec![title]
+                };
+                for (i, name) in l.into_iter().zip(names) {
+                    groups[i].set = Some((name, folder.clone()))
+                }
+            }
+        }
         for (i, mut g) in groups.into_iter().enumerate() {
             say(format!("Adding {} of {total}", i + 1));
             let audio = &list[g.audio];
@@ -1358,17 +1403,14 @@ impl Store {
                         &s.original_title
                     }) == &g.title
                     && s.artist == g.artist
+                    && s.audio.as_ref().and_then(|a| fs::read(a).ok()) == audio.bytes().ok()
             });
             let fresh = at.is_none();
             let mut home = match at {
                 Some(i) => self.songs[i].clone(),
                 None => {
-                    let mut t = g.title.clone();
-                    let mut n = 2;
-                    while self.songs.iter().any(|s| s.title == t) {
-                        t = format!("{} {n}", g.title);
-                        n += 1
-                    }
+                    let name = g.set.as_ref().map_or(&g.title, |x| &x.0).clone();
+                    let t = self.free_title(&g.title, name, None);
                     let end = l
                         .iter()
                         .map(|c| {
@@ -1461,11 +1503,15 @@ impl Store {
                 let folders = self.all_folders();
                 let tail = |x: &String| x.rsplit('/').next().unwrap().to_string();
                 let there = folders.iter().find(|x| !g.pack.is_empty() && tail(x) == g.pack);
-                let alone = packs.iter().filter(|p| **p == g.pack).count() < 2;
+                let alone = packs.iter().filter(|p| p.0 == g.pack).count() < 2;
                 let p = match there {
                     Some(x) => x.clone(),
                     None if alone => String::new(),
                     None => clean(&g.pack).replace(['/', '\\'], "-"),
+                };
+                let p = match &g.set {
+                    Some((_, folder)) => crate::sets::inside(&p, folder),
+                    None => p,
                 };
                 self.settings.folder_of.insert(home.id.clone(), p);
                 new += 1

@@ -1,3 +1,7 @@
+## 1.0.21
+A beatmap with a different song for every difficulty gets a folder now, with songs named after the difficulties instead of numbers. Ones you already have are sorted out by themselves, and keep their scores.
+Fixed: two songs from one beatmap could play the same music when their files were equally big.
+
 ## 1.0.20
 A run in detail has a new look: a big graph, and a score for that run, rated like Etterna does it.
 

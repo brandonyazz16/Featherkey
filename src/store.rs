@@ -916,7 +916,7 @@ pub struct Store {
     pub songs: Vec<Song>,
     pub skins: Vec<Arc<Skin>>,
     pub opened: bool,
-    runs: HashMap<String, Option<Record>>,
+    pub(crate) runs: HashMap<String, Option<Record>>,
     /// Every run there is, once something needs them.
     pub(crate) past: Option<Vec<crate::history::Line>>,
     od_cache: std::cell::RefCell<HashMap<String, f64>>,
@@ -951,6 +951,11 @@ impl Store {
         s.load();
         if old {
             s.fill_osu()
+        }
+        if !s.settings.rest.contains_key("sets") {
+            Arc::make_mut(&mut s.settings.rest).insert("sets".into(), true.into());
+            s.tidy_sets();
+            s.save()
         }
         s
     }
@@ -1252,7 +1257,7 @@ impl Store {
             .fold(0., |a, x| a.max(*x.1))
     }
 
-    fn run_path(&self, id: &str) -> PathBuf {
+    pub(crate) fn run_path(&self, id: &str) -> PathBuf {
         self.dir.join("runs").join(format!("{:016x}.json", hash(id)))
     }
 
@@ -1599,6 +1604,7 @@ impl Store {
             self.settings.read(&book["settings"]);
             self.settings.video = v
         }
+        self.tidy_sets();
         self.fill_osu();
         self.load_skins();
         self.save();
