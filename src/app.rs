@@ -299,6 +299,8 @@ struct Core {
     box_text: String,
     /// How "Check for updates" went.
     checked: String,
+    /// When a log was copied.
+    copied: Option<Instant>,
     sure: Option<Instant>,
     shot: Option<(u32, String)>,
     script: Vec<String>,
@@ -505,6 +507,7 @@ impl Core {
             },
             box_text: String::new(),
             checked: String::new(),
+            copied: None,
             sure: None,
             shot: None,
             script,
@@ -1446,7 +1449,7 @@ impl Core {
 
     // ---- keys and mouse for the menus
     fn takes_text(&self) -> bool {
-        self.typing || self.boxed() || self.field.is_some()
+        self.typing && self.scene == Scene::Menu || self.boxed() || self.field.is_some()
     }
 
     fn text(&mut self, s: &str) {
@@ -1480,9 +1483,58 @@ impl Core {
         }
     }
 
+    /// Copy, cut and paste. The boxes have no selection, so copying takes all of it.
+    fn clip_key(&mut self, name: &str) {
+        let search = self.field.is_none() && !self.boxed();
+        if name == "KeyV" {
+            if let Some(t) = crate::clip::get() {
+                let line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                let line: String = line.chars().take(80).collect();
+                self.text(&line)
+            }
+            return;
+        }
+        let all = if let Some((_, f)) = &mut self.field {
+            f
+        } else if search {
+            &mut self.query
+        } else if let Some(b) = self.text_box() {
+            b
+        } else {
+            return;
+        };
+        if all.is_empty() || !crate::clip::set(all) || name == "KeyC" {
+            return;
+        }
+        all.clear();
+        if search {
+            self.layout();
+            self.centre()
+        }
+    }
+
+    fn copy_log(&mut self) {
+        if let Some((_, l)) = &self.log {
+            if crate::clip::set(&l.join("\n")) {
+                self.copied = Some(Instant::now())
+            }
+        }
+    }
+
     fn key(&mut self, name: &str, again: bool) {
         if self.store.is_none() {
             return;
+        }
+        if self.mods_down.0 && self.wait_key.is_none() && matches!(name, "KeyC" | "KeyX" | "KeyV") {
+            if self.takes_text() {
+                return self.clip_key(name);
+            }
+            if self.scene == Scene::Menu {
+                if name == "KeyC" {
+                    self.copy_log()
+                }
+                return;
+            }
         }
         if let Some((k, i)) = self.wait_key {
             if name != "Escape" && input::code_of(name) != 0 {
@@ -3365,6 +3417,11 @@ impl Core {
             self.scroll = 0.;
             return;
         }
+        let done = self.copied.map_or(false, |t| t.elapsed() < Duration::from_secs(2));
+        let word = if done { "Copied" } else { "Copy" };
+        if self.ui.button(p, x + w - 206., y + 16., 90., 44., word, false) {
+            self.copy_log()
+        }
         let (top, view) = (y + 74., h - 90.);
         self.scroll_to = (self.scroll_to - self.ui.wheel).clamp(0., (self.scroll_end - view).max(0.));
         self.scroll += (self.scroll_to - self.scroll) * 0.2;
@@ -4915,7 +4972,8 @@ impl ApplicationHandler for App {
             }
             WindowEvent::ModifiersChanged(m) => {
                 let m = m.state();
-                c.mods_down = (m.control_key(), m.shift_key())
+                // AltGr says it is Ctrl and Alt, but it is for typing
+                c.mods_down = (m.control_key() && !m.alt_key(), m.shift_key())
             }
             WindowEvent::DroppedFile(f) => {
                 if c.scene == Scene::Edit {

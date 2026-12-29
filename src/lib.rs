@@ -6,6 +6,7 @@ pub mod art;
 pub mod audio;
 
 pub mod chart;
+pub mod clip;
 
 pub mod export;
 

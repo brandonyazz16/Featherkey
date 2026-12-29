@@ -137,10 +137,6 @@ impl Core {
                 });
             }
         }
-        let at = at.filter(|&i| {
-            let x = &self.peek.kept[i];
-            p.has_all(x.ready.first + x.n)
-        });
         // only what belongs to the skin: lanes, combo and hit name, in the middle
         for q in [&mut look.combo, &mut look.judge] {
             if (q.x - look.x).abs() < 0.2 {
@@ -190,6 +186,11 @@ impl Core {
             .kept
             .iter()
             .position(|x| x.key == format!("{id}:{k}") && x.look.slots == look.slots);
+        // its pictures may still be on their way to the graphics card
+        let at = at.filter(|&i| {
+            let x = &self.peek.kept[i];
+            p.has_all(x.ready.first + x.n)
+        });
         if skin.is_some() && !mine && at.is_none() {
             p.text("Loading", x + cw / 2., iy + ih / 2., 15., false, SOFT, Align::Center);
             self.peek.run = None;

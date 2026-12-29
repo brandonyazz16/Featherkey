@@ -1,3 +1,6 @@
+## 1.0.19
+Ctrl+C, Ctrl+X and Ctrl+V work wherever you can type. The error log has a Copy button.
+
 ## 1.0.18
 Fixed: you couldn't type a name for a new folder, or a new name for one.
 Dev tools has a "Check for updates" button.
