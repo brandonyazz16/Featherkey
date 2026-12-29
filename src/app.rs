@@ -234,6 +234,8 @@ struct Core {
     skin_wait: bool,
     fresh: Option<Box<Ready>>,
     ready: Option<(Box<Ready>, u32)>,
+    /// The next skin, while its pictures go to the graphics card.
+    coming: Option<(Box<Ready>, u32)>,
     play_next: Option<bool>,
     freeze: Option<f64>,
     edit: Option<Box<edit::Edit>>,
@@ -434,6 +436,7 @@ impl Core {
             skin_wait: false,
             fresh: None,
             ready: None,
+            coming: None,
             play_next: None,
             freeze: None,
             edit: None,
@@ -537,6 +540,13 @@ impl Core {
     }
 
     fn save(&self) {
+        if let Some(s) = &self.store {
+            s.save_soon()
+        }
+    }
+
+    /// For what reads the file right after, and for the end.
+    fn save_now(&self) {
         if let Some(s) = &self.store {
             s.save()
         }
@@ -1120,10 +1130,14 @@ impl Core {
             let n = l.len() as u32;
             let a = p.add_pictures(l);
             r.settle(a);
-            if let Some((o, n)) = self.ready.take() {
+            if let Some((o, n)) = self.coming.replace((r, n)) {
                 p.drop_pictures(o.first, n)
             }
-            self.ready = Some((r, n));
+        }
+        if self.coming.as_ref().map_or(false, |(r, n)| p.has_all(r.first + n)) {
+            if let Some((o, n)) = std::mem::replace(&mut self.ready, self.coming.take()) {
+                p.drop_pictures(o.first, n)
+            }
             self.skin_wait = false;
             if let Some(a) = self.play_next.take() {
                 self.begin(a)
@@ -1149,7 +1163,7 @@ impl Core {
         let s = st.skins.iter().find(|s| s.id == id).cloned();
         self.skin_for = Some((id.clone(), k));
         self.skin_job += 1;
-        if let Some((o, n)) = self.ready.take() {
+        for (o, n) in [self.ready.take(), self.coming.take()].into_iter().flatten() {
             p.drop_pictures(o.first, n)
         }
         match s {
@@ -1812,7 +1826,7 @@ impl Core {
     }
 
     fn save_backup(&mut self, to: Option<PathBuf>) {
-        self.save();
+        self.save_now();
         let st = Store::open();
         let w = self.want;
         let tx = self.news.0.clone();
@@ -4798,7 +4812,7 @@ impl ApplicationHandler for App {
                 if c.scene == Scene::Compose {
                     c.compose_done()
                 }
-                c.save();
+                c.save_now();
                 el.exit()
             }
             WindowEvent::Resized(s) => {
@@ -4940,7 +4954,7 @@ impl ApplicationHandler for App {
         el.set_control_flow(ControlFlow::Poll);
         self.frame();
         if let Some(c) = self.core.as_ref().filter(|c| c.leave) {
-            c.save();
+            c.save_now();
             el.exit()
         }
     }

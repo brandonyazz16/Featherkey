@@ -152,7 +152,13 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
     if let Some(s) = skin {
         skinned(p, f, s, &g, px, w, h, &veil)
     } else {
-        p.rect(x0, 0., lw * k as f32, h, rgb(look.lane_color));
+        p.rect(
+            x0,
+            0.,
+            lw * k as f32,
+            h,
+            alpha(rgb(look.lane_color), look.lane_solid / 100.),
+        );
         let (color, hold, ring) = (rgb(look.color), rgb(look.hold), rgb(look.ring));
         for c in 0..k {
             let mx = x0 + (c as f32 + 0.5) * lw;
@@ -961,8 +967,9 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
     let mark = |id: &'static str, cx: f32, top: f32, w: f32, bh: f32| {
         f.mark(id, cx, if up { h - top - bh / 2. } else { top + bh / 2. }, w, bh)
     };
-    if q.back_alpha > 0. {
-        p.rect(x0, 0., wide, h, alpha(rgb(u.lane_color), q.back_alpha))
+    let solid = q.back_alpha * u.lane_solid / 100.;
+    if solid > 0. {
+        p.rect(x0, 0., wide, h, alpha(rgb(u.lane_color), solid))
     }
     for (id, part) in [("left", &s.left), ("right", &s.right)] {
         let o = grp(id);

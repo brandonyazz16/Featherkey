@@ -154,7 +154,10 @@ fn lanes(skin: &Skin, colors: &[Skin], keys: usize, files: &mut Files) -> Result
             })
             .collect();
         // with see-through lanes there is no color to hide the body with, so the end stays as it is
-        if let Some(body) = frames.first().filter(|_| ends && main.set.back_alpha > 0.99) {
+        if let Some(body) = frames
+            .first()
+            .filter(|_| ends && main.set.back_alpha * main.look.lane_solid > 99.)
+        {
             let half = (main.note_height / 2. * SHARP * 2.).round() as u32;
             end = tucked(&end, body, seam, half, main.look.lane_color)
         }
@@ -220,7 +223,10 @@ fn lanes(skin: &Skin, colors: &[Skin], keys: usize, files: &mut Files) -> Result
     let back = main.look.lane_color;
     let back = RgbaImage::from_pixel(32, 32, image::Rgba([back[0], back[1], back[2], 255]));
     files.picture(place("Stage/stage-bgmask".into()), &back)?;
-    ini.push(format!("BgMaskAlpha = {}", crate::forge::short(main.set.back_alpha)));
+    ini.push(format!(
+        "BgMaskAlpha = {}",
+        crate::forge::short(main.set.back_alpha * main.look.lane_solid / 100.)
+    ));
     ini.push("BgMaskPadding = 0".into());
 
     // the light in a lane you press

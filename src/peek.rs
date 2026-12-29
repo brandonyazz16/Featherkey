@@ -137,6 +137,10 @@ impl Core {
                 });
             }
         }
+        let at = at.filter(|&i| {
+            let x = &self.peek.kept[i];
+            p.has_all(x.ready.first + x.n)
+        });
         // only what belongs to the skin: lanes, combo and hit name, in the middle
         for q in [&mut look.combo, &mut look.judge] {
             if (q.x - look.x).abs() < 0.2 {

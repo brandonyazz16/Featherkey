@@ -1,3 +1,7 @@
+## 1.0.17
+Clicking skins is smooth now, also with hundreds of them. Every skin you had ever clicked made the menu slower.
+Lanes can be moved closer together without the notes getting smaller, and their background can be see-through or invisible. Both are in the editor, under Lanes and notes. The editor shows the song's picture too.
+
 ## 1.0.16
 Right click asks everything right there now: move to a folder, make a new folder, rename, export. No pop-ups. The More button too.
 Settings is a panel on the right, over half the window. Mods and Customize are in there.

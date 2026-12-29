@@ -1956,7 +1956,10 @@ pub fn prepare(skin: &Skin, k: usize, look: &Look) -> Ready {
             }
         }
     }
-    let n = std::thread::available_parallelism().map_or(2, |x| x.get()).min(8);
+    // not on every core: the game goes on meanwhile
+    let n = std::thread::available_parallelism()
+        .map_or(1, |x| x.get().saturating_sub(2))
+        .clamp(1, 8);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let got: Vec<parking_lot::Mutex<Option<(Pic, Option<Image>)>>> = want.iter().map(|_| Default::default()).collect();
     std::thread::scope(|sc| {

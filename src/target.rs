@@ -357,7 +357,9 @@ impl Core {
 
     pub(super) fn put_done(&mut self, game: To, home: Option<PathBuf>, put: Put) {
         if let Some(home) = home.filter(|h| games::is_home(game, h)) {
-            let known = self.set().rest.entry("games").or_insert(serde_json::json!({}));
+            let known = std::sync::Arc::make_mut(&mut self.set().rest)
+                .entry("games")
+                .or_insert(serde_json::json!({}));
             known[games::name(game)] = home.to_string_lossy().into()
         }
         if let Some(t) = &mut self.target {

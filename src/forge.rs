@@ -760,8 +760,8 @@ fn build_color(
             }
         }
         {
-            let (bg, a) = side("stage").map_or((m.1.lane_color, m.0.back_alpha), |s| {
-                (s.look.lane_color, s.setup.back_alpha)
+            let (bg, a) = side("stage").map_or((m.1.lane_color, m.0.back_alpha * m.1.lane_solid / 100.), |s| {
+                (s.look.lane_color, s.setup.back_alpha * s.look.lane_solid / 100.)
             });
             for c in 0..k {
                 l.push(format!(

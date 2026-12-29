@@ -81,6 +81,8 @@ pub struct Look {
     pub hold: [u8; 3],
     pub ring: [u8; 3],
     pub lane_color: [u8; 3],
+    /// How solid the background of the lanes is, from 0 to 100.
+    pub lane_solid: f32,
     pub combo: Place,
     pub judge: Place,
     pub error: Place,
@@ -113,6 +115,7 @@ impl Default for Look {
             hold: [106; 3],
             ring: [110; 3],
             lane_color: [0; 3],
+            lane_solid: 100.,
             combo: p(0.5, 0.34, 46.),
             judge: p(0.5, 0.41, 26.),
             error: p(0.5, 0.46, 200.),
@@ -190,6 +193,23 @@ impl Look {
         }
     }
 
+    /// Moves the lanes closer together or apart. Everything in them stays as big as it is.
+    pub fn space(&mut self, lane: f32) {
+        let was = self.lane;
+        if self.skinned {
+            let size = self.group("notes").size;
+            let lane = lane.max(was * size / 250.).min(was * size / 20.).clamp(20., 160.);
+            self.lane = lane;
+            self.resize("notes", size * was / lane)
+        } else {
+            self.lane = lane
+                .max(was * self.note / 100.)
+                .min(was * self.note / 40.)
+                .clamp(20., 160.);
+            self.note *= was / self.lane
+        }
+    }
+
     /// A saved look. Missing or impossible values go back to something that works.
     pub fn read(v: &Value, base: &Look) -> Look {
         let n = |v: &Value, a: f64, b: f64, d: f32| within(v, a, b, d as f64) as f32;
@@ -214,6 +234,7 @@ impl Look {
             hold: hex(&v["hold"], base.hold),
             ring: hex(&v["ring"], base.ring),
             lane_color: hex(&v["bg"], base.lane_color),
+            lane_solid: n(&v["bgSolid"], 0., 100., base.lane_solid),
             combo: p("combo", &base.combo, 16., 120.),
             judge: p("judge", &base.judge, 12., 80.),
             error: p("error", &base.error, 80., 600.),
@@ -286,6 +307,7 @@ impl Look {
             "hold": unhex(self.hold),
             "ring": unhex(self.ring),
             "bg": unhex(self.lane_color),
+            "bgSolid": self.lane_solid,
             "combo": p(&self.combo),
             "judge": p(&self.judge),
             "error": p(&self.error),
@@ -363,7 +385,8 @@ pub struct Settings {
     pub song: String,
     pub pick: usize,
     pub best: BTreeMap<String, f64>,
-    pub rest: Map<String, Value>,
+    /// Everything else in the file, with the looks of every skin. Shared, because settings are copied every frame.
+    pub rest: Arc<Map<String, Value>>,
 }
 
 impl Default for Settings {
@@ -424,7 +447,7 @@ impl Default for Settings {
             song: String::new(),
             pick: 1,
             best: BTreeMap::new(),
-            rest: Map::new(),
+            rest: Default::default(),
         }
     }
 }
@@ -471,7 +494,7 @@ impl Settings {
             }
         }
         for (k, x) in o {
-            s.rest.insert(k.clone(), x.clone());
+            Arc::make_mut(&mut s.rest).insert(k.clone(), x.clone());
         }
         s.even_holds = v["even"].as_bool().unwrap_or(s.even_holds);
         s.line_up = v["fit"].as_bool().unwrap_or(s.line_up);
@@ -572,18 +595,17 @@ impl Settings {
     }
 
     fn keep_look(&mut self) {
-        let l = self.rest.entry("looks").or_insert(json!({}));
-        if !l.is_object() {
-            *l = json!({})
+        let mut looks = Arc::make_mut(&mut self.rest).remove("looks").unwrap_or(json!({}));
+        if !looks.is_object() {
+            looks = json!({})
         }
-        let mut looks = l.take();
         Self::note_look(&mut looks, self);
-        self.rest.insert("looks".into(), looks);
+        Arc::make_mut(&mut self.rest).insert("looks".into(), looks);
     }
 
-    /// A look for another game that is still untouched isn't saved, so it keeps following your own.
+    /// A look you didn't touch isn't saved, so trying hundreds of skins doesn't fill the file.
     fn note_look(looks: &mut Value, s: &Settings) {
-        if s.layout_name.contains('@') && s.look == s.untouched {
+        if s.layout_name != "plain" && s.look == s.untouched {
             if let Some(l) = looks.as_object_mut() {
                 l.remove(&s.layout_name);
             }
@@ -624,7 +646,7 @@ impl Settings {
     }
 
     pub fn write(&self) -> Value {
-        let mut o = self.rest.clone();
+        let mut o = (*self.rest).clone();
         let mut m = Map::new();
         for (k, _, _) in crate::game::MODS {
             if self.mods.get(k) {
@@ -634,7 +656,7 @@ impl Settings {
         if self.mods.cover > 0 {
             m.insert("cover".into(), self.mods.cover.into());
         }
-        let mut looks = o.get("looks").cloned().unwrap_or(json!({}));
+        let mut looks = o.remove("looks").unwrap_or(json!({}));
         if !looks.is_object() {
             looks = json!({})
         }
@@ -851,7 +873,44 @@ pub(crate) fn put(path: &Path, data: &[u8]) -> std::io::Result<()> {
     fs::rename(&t, path)
 }
 
+/// Saves can overtake each other when they run beside the game. An older one never replaces a newer one.
+#[derive(Clone, Default)]
+struct Saving {
+    count: Arc<std::sync::atomic::AtomicU64>,
+    done: Arc<parking_lot::Mutex<u64>>,
+}
+
+struct Turn(u64, Saving);
+
+impl Saving {
+    fn next(&self) -> Turn {
+        let n = self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        Turn(n, self.clone())
+    }
+
+    fn write(&self, dir: &Path, s: &Settings) {
+        self.next().put(dir, s)
+    }
+}
+
+impl Turn {
+    fn put(&self, dir: &Path, s: &Settings) {
+        let Ok(b) = serde_json::to_vec_pretty(&s.write()) else {
+            return;
+        };
+        let mut done = self.1.done.lock();
+        if self.0 < *done {
+            return;
+        }
+        if let Err(e) = put(&dir.join("settings.json"), &b) {
+            eprintln!("settings: {e}")
+        }
+        *done = self.0
+    }
+}
+
 pub struct Store {
+    saving: Saving,
     pub dir: PathBuf,
     pub settings: Settings,
     pub songs: Vec<Song>,
@@ -874,6 +933,7 @@ impl Store {
             settings: Settings::default(),
             songs: vec![],
             skins: vec![],
+            saving: Default::default(),
             opened: false,
             runs: HashMap::new(),
             past: None,
@@ -896,11 +956,13 @@ impl Store {
     }
 
     pub fn save(&self) {
-        if let Ok(b) = serde_json::to_vec_pretty(&self.settings.write()) {
-            if let Err(e) = put(&self.dir.join("settings.json"), &b) {
-                eprintln!("settings: {e}")
-            }
-        }
+        self.saving.write(&self.dir, &self.settings)
+    }
+
+    /// The same, but nothing waits for the disk.
+    pub fn save_soon(&self) {
+        let (saving, dir, settings) = (self.saving.next(), self.dir.clone(), self.settings.clone());
+        std::thread::spawn(move || saving.put(&dir, &settings));
     }
 
     fn load(&mut self) {

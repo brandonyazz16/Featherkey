@@ -335,7 +335,7 @@ pub struct Pen {
     flags: f32,
     veil: [f32; 4],
     turn: [f32; 4],
-    fresh: Vec<(u32, Image)>,
+    fresh: std::collections::VecDeque<(u32, Image)>,
     gone: Vec<u32>,
     count: u32,
     letters: Letters,
@@ -357,7 +357,7 @@ impl Pen {
             flags: 0.,
             veil: [0., 1., 0., 0.],
             turn: [0., 0., 0., 1.],
-            fresh: vec![],
+            fresh: Default::default(),
             gone: vec![],
             count: 1,
             letters: Letters::new(),
@@ -446,7 +446,13 @@ impl Pen {
     }
 
     pub fn drop_pictures(&mut self, from: u32, n: u32) {
+        self.fresh.retain(|x| x.0 < from || x.0 >= from + n);
         self.gone.extend(from..from + n)
+    }
+
+    /// Whether every picture before this one is on the graphics card.
+    pub fn has_all(&self, before: u32) -> bool {
+        self.fresh.iter().all(|x| x.0 >= before)
     }
 
     pub fn picture(&mut self, tex: u32, x: f32, y: f32, w: f32, h: f32, o: Put) {
@@ -902,14 +908,14 @@ impl Gfx {
             flags: 0.,
             veil: [0., 1., 0., 0.],
             turn: [0., 0., 0., 1.],
-            fresh: vec![(
+            fresh: std::collections::VecDeque::from([(
                 0,
                 Image {
                     width: 1,
                     height: 1,
                     levels: vec![vec![255; 4]],
                 },
-            )],
+            )]),
             gone: vec![],
             count: 1,
             letters: Letters::new(),
@@ -1062,8 +1068,13 @@ impl Gfx {
     }
 
     pub fn end(&mut self) {
-        for (id, i) in std::mem::take(&mut self.pen.fresh) {
-            self.upload(id, &i)
+        // a few pictures each frame, so a new skin doesn't hold up the screen
+        let start = std::time::Instant::now();
+        while let Some((id, i)) = self.pen.fresh.pop_front() {
+            self.upload(id, &i);
+            if start.elapsed().as_secs_f32() > 0.0015 {
+                break;
+            }
         }
         let v = self.pen.veil;
         self.queue.write_buffer(&self.uniform, 16, bytemuck::cast_slice(&v));
@@ -1145,10 +1156,10 @@ impl Gfx {
                         clip.h.min(self.config.height - clip.y.min(self.config.height)),
                     );
                     if tex != *t {
-                        if let Some(b) = self.plates.get(t).or(self.plates.get(&0)) {
-                            p.set_bind_group(1, b, &[]);
-                            tex = *t
-                        }
+                        // one that isn't on the graphics card yet is left out
+                        let Some(b) = self.plates.get(t) else { continue };
+                        p.set_bind_group(1, b, &[]);
+                        tex = *t
                     }
                     p.draw(0..4, *from..to)
                 }

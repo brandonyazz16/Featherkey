@@ -668,6 +668,9 @@ impl Core {
         self.target_tick(p, still);
         let boxes = RefCell::new(vec![]);
         let set = self.cfg().clone();
+        if let Some(b) = self.back.filter(|_| set.back_play > 0) {
+            b.cover(p, 0., 0., w, h, set.back_play as f32 / 100.)
+        }
         {
             let e = self.edit.as_ref().unwrap();
             let own = self.ready.as_ref().map(|x| &*x.0);
@@ -1102,6 +1105,20 @@ impl Core {
                 self.set().look.lane = n as f32
             }
             y += 56.;
+            if let Some(n) = self.ui.slider(
+                p,
+                65,
+                x,
+                y,
+                w,
+                "Lane spacing, same note size",
+                &format!("{:.0}", u.lane),
+                u.lane as f64,
+                (20., 160., 1.),
+            ) {
+                self.set().look.space(n as f32)
+            }
+            y += 56.;
             if !u.skinned {
                 if let Some(n) = self.ui.slider(
                     p,
@@ -1186,7 +1203,27 @@ impl Core {
                     y += 6.
                 }
             }
-            y += 8.;
+            y += 6.;
+            let clear = 100. - u.lane_solid;
+            let show = if clear >= 100. {
+                "invisible".to_string()
+            } else {
+                format!("{clear:.0}%")
+            };
+            if let Some(n) = self.ui.slider(
+                p,
+                66,
+                x,
+                y,
+                w,
+                "Lane background see-through",
+                &show,
+                clear as f64,
+                (0., 100., 1.),
+            ) {
+                self.set().look.lane_solid = 100. - n as f32
+            }
+            y += 60.;
             if self.ui.button(p, x, y, half, 42., "Center it", false) {
                 let (w, h) = self.edit.as_ref().unwrap().size;
                 shift_lanes(&mut self.set().look, 0.5, w, h)

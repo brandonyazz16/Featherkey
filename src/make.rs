@@ -358,7 +358,7 @@ impl Core {
 
     /// One skin asks for a file name, several ask for a folder.
     pub(super) fn export_skins(&mut self, l: Vec<String>, game: To, to: Option<PathBuf>) {
-        self.save();
+        self.save_now();
         let st = Store::open();
         let tx = self.news.0.clone();
         self.popup = Popup::None;
