@@ -1,3 +1,6 @@
+## 1.0.10
+Switching the game or the key count while exporting a skin could crash. Fixed.
+
 ## 1.0.9
 7K. Play it, make charts for it, and use and export skins for it.
 Exporting a skin shows it the way osu!, Quaver or Etterna will. Move and resize things there, and it is remembered for each game.

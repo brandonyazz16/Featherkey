@@ -203,7 +203,7 @@ struct Core {
     wait_key: Option<(usize, usize)>,
     skin_for: Option<(String, usize)>,
     target: Option<target::Target>,
-    viewed: Option<(u64, Result<(Box<Ready>, Look), String>)>,
+    viewed: Option<Result<(Box<Ready>, Look), String>>,
     skin_job: u64,
     skin_wait: bool,
     fresh: Option<Box<Ready>>,
@@ -2001,7 +2001,12 @@ impl Core {
                     }
                 }
                 News::Toast(m) => self.toast = Some((m, Instant::now())),
-                News::View(job, made) => self.viewed = Some((job, made)),
+                News::View(job, made) => {
+                    // one for a game or skin you already left is too late
+                    if self.target.as_ref().map_or(false, |t| t.job == job) {
+                        self.viewed = Some(made)
+                    }
+                }
                 News::Put(game, home, put) => self.put_done(game, home, put),
                 News::Mine(p) => {
                     if self.store.is_some() {

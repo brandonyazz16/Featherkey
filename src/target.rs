@@ -5,6 +5,7 @@ use crate::{
     forge::{self, Source, To},
     games,
 };
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// The game Customize is showing right now.
 pub(super) struct Target {
@@ -18,7 +19,7 @@ pub(super) struct Target {
     wanted: Option<(Look, usize)>,
     asked: Option<(Look, usize)>,
     since: Instant,
-    job: u64,
+    pub job: u64,
     busy: bool,
     replace: Option<Instant>,
     saving: bool,
@@ -93,6 +94,9 @@ fn pin(look: &mut Look, game: To) {
     }
 }
 
+/// Numbers for the work done beside the game, so a late answer is never taken for another one.
+static JOBS: AtomicU64 = AtomicU64::new(1);
+
 impl Core {
     /// Opens Customize for a skin in another game.
     pub(super) fn export_to(&mut self, id: String, game: To) {
@@ -123,6 +127,7 @@ impl Core {
 
     /// Back to your own skin and look.
     pub(super) fn leave_target(&mut self) {
+        self.viewed = None;
         self.drop_view();
         if let Some(t) = self.target.take() {
             self.set().skin = t.own;
@@ -144,6 +149,9 @@ impl Core {
         let new_keys = t.keys != keys;
         (t.game, t.keys) = (game, keys);
         (t.wanted, t.asked, t.replace) = (None, None, None);
+        // a preview that is still being made is for the game or keys from before, so nobody waits for it now
+        (t.job, t.busy) = (0, false);
+        self.viewed = None;
         self.skin_for = None;
         if new_keys {
             self.edit_run(keys)
@@ -172,25 +180,24 @@ impl Core {
         let Some(game) = self.target.as_ref().map(|t| t.game) else {
             return;
         };
-        if let Some((job, made)) = self.viewed.take() {
+        if let Some(made) = self.viewed.take() {
             let t = self.target.as_mut().unwrap();
             t.busy = false;
             match made {
-                Ok((mut ready, look)) if job == t.job => {
+                Ok((mut ready, look)) => {
                     let images = std::mem::take(&mut ready.images);
                     let pictures = images.len() as u32;
                     ready.settle(p.add_pictures(images));
-                    let of = t.asked.clone().unwrap();
+                    let of = t.asked.clone();
                     self.drop_view();
-                    self.target.as_mut().unwrap().view = Some(View {
+                    self.target.as_mut().unwrap().view = of.map(|of| View {
                         ready,
                         pictures,
                         look,
                         of,
                     })
                 }
-                Err(e) if job == t.job => self.toast = Some((e, Instant::now())),
-                _ => {}
+                Err(e) => self.toast = Some((e, Instant::now())),
             }
         }
         if self.skin_for.is_none() {
@@ -216,11 +223,14 @@ impl Core {
             return;
         }
         t.busy = true;
-        t.job += 1;
+        t.job = JOBS.fetch_add(1, Relaxed);
         t.asked = t.wanted.clone();
         let (job, keys) = (t.job, t.keys);
         let source = Source::for_game(self.st(), &skin, Some(game));
-        let (dir, line_up) = (self.st().dir.join("making").join("view"), self.cfg().line_up);
+        let (dir, line_up) = (
+            self.st().dir.join("making").join(format!("view{job}")),
+            self.cfg().line_up,
+        );
         let tx = self.news.0.clone();
         std::thread::spawn(move || {
             let made = forge::made_for(&source, game, &dir.join("parts"), line_up)
@@ -289,7 +299,13 @@ impl Core {
             .rest
             .get("games")
             .and_then(|g| g[games::name(game)].as_str().map(PathBuf::from));
-        let (dir, line_up) = (self.st().dir.join("making").join("put"), self.cfg().line_up);
+        let (dir, line_up) = (
+            self.st()
+                .dir
+                .join("making")
+                .join(format!("put{}", JOBS.fetch_add(1, Relaxed))),
+            self.cfg().line_up,
+        );
         let tx = self.news.0.clone();
         std::thread::spawn(move || {
             let home = saved
@@ -311,6 +327,7 @@ impl Core {
                     }
                 }
             };
+            let _ = std::fs::remove_dir_all(&dir);
             let _ = tx.send(News::Put(game, home, put));
         });
     }
