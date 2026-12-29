@@ -1,7 +1,7 @@
 //! Makes skins: puts parts of several skins together, and writes them so osu! can use them too.
 use crate::{
     skin::{self, Kind, Setup, Skin, Slot, Slots, Spec},
-    store::{Look, Store},
+    store::{Look, Place, Store},
 };
 use image::{imageops, RgbaImage};
 use serde_json::json;
@@ -28,19 +28,152 @@ pub const PARTS: [(&str, &str); 8] = [
 pub struct Source {
     pub skin: Arc<Skin>,
     pub looks: Vec<Look>,
+    /// The game it is for, once the looks are the ones you made for that game.
+    pub game: Option<To>,
 }
 
 impl Source {
     pub fn new(st: &Store, s: &Arc<Skin>) -> Source {
+        Source::for_game(st, s, None)
+    }
+
+    /// With the looks you made for a game, or what the skin looks like in it if you didn't.
+    pub fn for_game(st: &Store, s: &Arc<Skin>, game: Option<To>) -> Source {
         Source {
             skin: s.clone(),
-            looks: [4, 5, 6]
-                .iter()
-                .map(|&k| st.settings.look_of(&format!("{}:{k}", s.id), s.look(k)))
-                .collect(),
+            looks: (4..=7).map(|k| look_for(st, s, k, game)).collect(),
+            game,
         }
     }
 }
+
+/// The name a skin's look is saved under. Every game a skin is exported for has its own.
+pub fn look_key(id: &str, keys: usize, game: Option<To>) -> String {
+    match game {
+        Some(game) => format!("{id}:{keys}@{}", game.tag()),
+        None => format!("{id}:{keys}"),
+    }
+}
+
+/// The look you saved for a skin, in a game or here.
+pub fn look_for(st: &Store, s: &Skin, keys: usize, game: Option<To>) -> Look {
+    st.settings
+        .look_of(&look_key(&s.id, keys, game), first_look(st, s, keys, game))
+}
+
+/// The look a skin has before you change anything. In another game it starts from your own.
+pub fn first_look(st: &Store, s: &Skin, keys: usize, game: Option<To>) -> Look {
+    match game {
+        Some(to) => in_game(&look_for(st, s, keys, None), s, keys, to),
+        None => s.look(keys),
+    }
+}
+
+/// How a look here comes out in another game before you change anything: what that game always puts in the same place
+/// goes there.
+pub fn in_game(look: &Look, s: &Skin, keys: usize, game: To) -> Look {
+    let mut l = look.clone();
+    let place = |x, y, size| Place {
+        x,
+        y,
+        size,
+        on: true,
+        turn: 0.,
+    };
+    let slots = skin::dressed(s, keys, look);
+    for part in [&mut l.combo, &mut l.score, &mut l.error, &mut l.health, &mut l.counts] {
+        part.turn = 0.
+    }
+    match game {
+        To::Quaver => {
+            let size = l.score.size;
+            l.score = Place {
+                x: 0.93,
+                y: 0.035,
+                ..l.score
+            };
+            l.counts = Place {
+                x: 0.985,
+                y: 0.5,
+                size: 25.,
+                ..l.counts
+            };
+            let small = (size * 0.8).round().max(10.);
+            l.extras.insert("points".into(), place(0.075, 0.035, size));
+            l.extras.insert("rating".into(), place(0.05, 0.085, small));
+            l.extras.insert("kps".into(), place(0.98, 0.085, small));
+            l.extras.insert("time".into(), place(0.5, 0.97, 20.));
+            if !l.score.on {
+                l.extras.values_mut().for_each(|x| x.on = false)
+            }
+        }
+        To::Osu => {
+            l.combo.x = l.x;
+            l.judge.x = l.x;
+            l.combo.size = number_size(s, &slots, "combo");
+            l.score = Place {
+                x: 0.93,
+                y: 0.04,
+                size: number_size(s, &slots, "score"),
+                ..l.score
+            }
+        }
+        To::Etterna => {
+            l.lane = 64.;
+            l.x = 0.5;
+            l.line = 20.;
+            l.upscroll = false;
+            l.judge.x = 0.5;
+            l.judge.y = 0.45
+        }
+        To::AsItWas => {}
+    }
+    l
+}
+
+/// How big osu! shows the numbers of a skin. It uses their pictures as they are.
+fn number_size(s: &Skin, slots: &Slots, font: &str) -> f32 {
+    let cut = |i: usize| {
+        let spec = slots.get(&format!("{font}{i}"))?.has()?.first()?;
+        skin::cut_out(s, spec)
+    };
+    let all: Vec<_> = (0..10).filter_map(cut).collect();
+    let tall = all.iter().map(|cut| cut.2).fold(0f32, f32::max);
+    if tall == 0. {
+        return 46.;
+    }
+    let units = match s.kind {
+        Kind::Osu => tall,
+        _ => NUMBER_LINES as f32 / 2.,
+    };
+    // a size here is about the numbers themselves, not the empty space some pictures have around them
+    let part = numbers_in(&all).1 / tall;
+    (units * part * 0.625 * HUD_LINES / 480.).round().max(1.)
+}
+
+/// Where the numbers start in their pictures, how high they are and how high the pictures are. Only a lot of empty space counts as empty.
+pub fn numbers_in(all: &[crate::flat::Cut]) -> (f32, f32, f32) {
+    let seen: Vec<_> = all
+        .iter()
+        .filter_map(|cut| Some((cut.2, crate::flat::rows(&cut.0)?)))
+        .collect();
+    let tall = seen.iter().map(|x| x.0).fold(1f32, f32::max);
+    let edge = |high: f32, at: f32| (tall - high) / 2. + at * high;
+    let top = seen.iter().map(|x| edge(x.0, x.1 .0)).fold(tall, f32::min);
+    let bottom = seen.iter().map(|x| edge(x.0, x.1 .1)).fold(0., f32::max);
+    if bottom > top && bottom - top < tall / 2. {
+        let air = (bottom - top) * 0.1;
+        (top - air, bottom - top + 2. * air, tall)
+    } else {
+        (0., tall, tall)
+    }
+}
+
+/// How many lines numbers from other games get in an osu! skin, twice as sharp as they are shown.
+const NUMBER_LINES: u32 = 88;
+
+/// How high the window is that the sizes of numbers and words are for.
+pub const HUD_LINES: f32 = 702.;
 
 struct Side {
     source: Source,
@@ -182,6 +315,41 @@ pub fn soft(im: &RgbaImage, w: u32, h: u32) -> RgbaImage {
 }
 
 /// A number the way osu! reads it without complaints.
+/// A picture turned around its middle, clockwise in degrees, with room for its corners.
+fn turned(im: &RgbaImage, deg: f32) -> RgbaImage {
+    if deg == 0. {
+        return im.clone();
+    }
+    let (w, h) = (im.width() as f32, im.height() as f32);
+    let (sin, cos) = deg.to_radians().sin_cos();
+    let wide = (w * cos.abs() + h * sin.abs()).ceil().min(4096.);
+    let high = (w * sin.abs() + h * cos.abs()).ceil().min(4096.);
+    RgbaImage::from_fn(wide as u32, high as u32, |x, y| {
+        let (dx, dy) = (x as f32 + 0.5 - wide / 2., y as f32 + 0.5 - high / 2.);
+        let (sx, sy) = (dx * cos + dy * sin + w / 2. - 0.5, dy * cos - dx * sin + h / 2. - 0.5);
+        // a mix of the four pixels around that spot, weighted by how solid they are
+        let mut sum = [0f32; 4];
+        for (px, py) in [(0., 0.), (1., 0.), (0., 1.), (1., 1.)] {
+            let (qx, qy) = (sx.floor() + px, sy.floor() + py);
+            let part = (1. - (sx - qx).abs()) * (1. - (sy - qy).abs());
+            if qx >= 0. && qy >= 0. && qx < w && qy < h {
+                let p = im.get_pixel(qx as u32, qy as u32);
+                let solid = p[3] as f32 * part;
+                (0..3).for_each(|i| sum[i] += p[i] as f32 * solid);
+                sum[3] += solid
+            }
+        }
+        let c = |i: usize| {
+            if sum[3] > 0. {
+                (sum[i] / sum[3]).round() as u8
+            } else {
+                0
+            }
+        };
+        image::Rgba([c(0), c(1), c(2), sum[3].round() as u8])
+    })
+}
+
 pub fn short(v: f32) -> String {
     let v = (v * 100.).round() / 100.;
     if v.fract() == 0. {
@@ -239,7 +407,7 @@ fn build_color(
         String::new(),
     ];
     let mut fonts = vec![];
-    for (ki, k) in [4usize, 5, 6].into_iter().enumerate() {
+    for (ki, k) in (4..=7usize).enumerate() {
         let side = |p: &str| {
             pick.get(p).map(|s| {
                 let look = s.looks[ki].clone();
@@ -292,7 +460,10 @@ fn build_color(
         let mut l = vec![
             "[Mania]".to_string(),
             format!("Keys: {k}"),
-            format!("ColumnStart: {:.0}", ((854. - whole * k as f32) / 2.).max(0.)),
+            format!("ColumnStart: {:.0}", {
+                let middle = if main.game.is_some() { m.1.x } else { 0.5 };
+                (854. * middle - whole * k as f32 / 2.).max(0.)
+            }),
             format!("ColumnWidth: {}", vec![short(cw); k].join(",")),
             format!("ColumnSpacing: {}", vec![short(gap); k - 1].join(",")),
             format!("WidthForNoteHeightScale: {}", short(cw)),
@@ -685,16 +856,23 @@ fn build_color(
                 ("50", "Hit50"),
                 ("0", "Hit0"),
             ] {
-                if s.setup.judge_height > 0. {
-                    let f = |im: RgbaImage, w: f32, h: f32| {
-                        let ih = (s.setup.judge_height * 480. / 0.625 * 2.).max(2.);
-                        let iw = (w / h * ih).round() as u32;
-                        soft(&im, iw.clamp(1, 4096), (ih as u32).min(4096))
-                    };
-                    put(&mut o, &mut l, &s, &format!("hit{h}"), j, "judge", 1, Some(&f))?
-                } else {
-                    put(&mut o, &mut l, &s, &format!("hit{h}"), j, "raw", 1, None)?
+                let (size, turn) = match s.source.game {
+                    Some(_) => (s.look.judge.size / 26., s.look.judge.turn),
+                    None => (1., 0.),
+                };
+                let high = s.setup.judge_height;
+                if high == 0. && size == 1. && turn == 0. {
+                    put(&mut o, &mut l, &s, &format!("hit{h}"), j, "raw", 1, None)?;
+                    continue;
                 }
+                let f = |im: RgbaImage, w: f32, h: f32| {
+                    let units = if high > 0. { high * 480. / 0.625 } else { h };
+                    let ih = (units * size * 2.).max(2.);
+                    let iw = (w / h * ih).round() as u32;
+                    turned(&soft(&im, iw.clamp(1, 4096), (ih as u32).clamp(1, 4096)), turn)
+                };
+                let how = format!("judge{size}|{turn}");
+                put(&mut o, &mut l, &s, &format!("hit{h}"), j, &how, 1, Some(&f))?
             }
             l.push(format!("ScorePosition: {:.0}", s.look.judge.y * 480.));
         }
@@ -714,8 +892,16 @@ fn build_color(
                     for (i, end) in all {
                         if let Some(Slot::Has(v)) = s.slots.get(&format!("{n}{i}")) {
                             let x = &v[0];
-                            let small = s.setup.kind == Kind::Osu;
-                            let (b, e, sharp) = if small && x.rows == 0 {
+                            let osu = s.setup.kind == Kind::Osu;
+                            // osu! has no size for numbers, so the pictures change
+                            let size = if s.source.game == Some(To::Osu) {
+                                let set = if n == "combo" { &s.look.combo } else { &s.look.score };
+                                set.size / number_size(&s.source.skin, &s.slots, n)
+                            } else {
+                                1.
+                            };
+                            let same = (size - 1.).abs() < 0.03;
+                            let (b, e, sharp) = if osu && same && x.rows == 0 {
                                 (
                                     s.source
                                         .skin
@@ -729,7 +915,9 @@ fn build_color(
                                 let Some((im, w, h)) = skin::cut_out(&s.source.skin, x) else {
                                     continue;
                                 };
-                                let im = soft(&im, ((w / h * 88.).round() as u32).clamp(1, 1024), 88);
+                                let high = if osu { h * 2. } else { NUMBER_LINES as f32 };
+                                let high = (high * size).round().clamp(2., 1024.);
+                                let im = soft(&im, ((w / h * high).round() as u32).clamp(1, 1024), high as u32);
                                 let mut b = std::io::Cursor::new(vec![]);
                                 im.write_to(&mut b, image::ImageFormat::Png)
                                     .map_err(|e| e.to_string())?;
@@ -843,52 +1031,34 @@ fn aligned(s: &Side, notes: Option<&Side>, k: usize, cw: f32, nh: f32, hp: f32) 
     Some((kx * ny / nx / ky, mid))
 }
 
-// ---- writing a skin to a file
-/// Packs a built skin, or one just as it came in, into a file other games open.
-pub fn pack(s: &Skin, to: &Path) -> Result<(), String> {
-    use std::io::Write;
-    let v: serde_json::Value = serde_json::from_slice(&fs::read(s.dir.join("skin.json")).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    let part = to.with_extension("part");
-    let mut z = zip::ZipWriter::new(std::io::BufWriter::new(
-        fs::File::create(&part).map_err(|e| e.to_string())?,
-    ));
-    let o = zip::write::SimpleFileOptions::default();
-    let mut put = |n: &str, b: &[u8]| -> Result<(), String> {
-        z.start_file(n, o).map_err(|e| e.to_string())?;
-        z.write_all(b).map_err(|e| e.to_string())
-    };
+/// The files of a skin the way they came, with the changes the builder made written into them.
+fn unpacked(s: &Skin) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let read = |p: PathBuf| fs::read(p).map_err(|e| e.to_string());
+    let v: serde_json::Value = serde_json::from_slice(&read(s.dir.join("skin.json"))?).map_err(|e| e.to_string())?;
     let top = if s.kind == Kind::Sm {
         format!("{}/", crate::export::file_safe(&s.name))
     } else {
         String::new()
     };
-    if let Some(i) = v["meta"]["ini"].as_str().filter(|i| !i.is_empty()) {
-        put(&format!("{top}skin.ini"), i.as_bytes())?
+    let mut files = vec![];
+    if let Some(ini) = v["meta"]["ini"].as_str().filter(|i| !i.is_empty()) {
+        files.push((format!("{top}skin.ini"), ini.as_bytes().to_vec()))
     }
-    if let Some(t) = v["meta"]["texts"].as_object() {
-        for (n, x) in t {
-            if n != "skin.ini" {
-                put(&format!("{top}{n}"), x.as_str().unwrap_or("").as_bytes())?
-            }
+    for (name, text) in v["meta"]["texts"].as_object().into_iter().flatten() {
+        if name != "skin.ini" {
+            files.push((format!("{top}{name}"), text.as_str().unwrap_or("").as_bytes().to_vec()))
         }
     }
     let mut seen = std::collections::HashSet::new();
     for f in v["files"].as_array().map_or(&[][..], |x| x) {
-        let (Some(p), Some(n)) = (f[0].as_str(), f[1].as_str()) else {
+        let (Some(path), Some(stored)) = (f[0].as_str(), f[1].as_str()) else {
             continue;
         };
-        if !seen.insert(p.to_string()) {
-            continue;
+        if seen.insert(path.to_string()) {
+            files.push((format!("{top}{path}"), read(s.dir.join(stored))?))
         }
-        put(
-            &format!("{top}{p}"),
-            &fs::read(s.dir.join(n)).map_err(|e| e.to_string())?,
-        )?
     }
-    drop(put);
-    z.finish().map_err(|e| e.to_string())?;
-    fs::rename(&part, to).map_err(|e| e.to_string())
+    Ok(files)
 }
 
 /// The file ending each kind of skin uses.
@@ -901,7 +1071,7 @@ pub fn ext(s: &Skin) -> &'static str {
 }
 
 /// The game a skin file is for.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum To {
     Osu,
     Quaver,
@@ -910,6 +1080,15 @@ pub enum To {
 }
 
 impl To {
+    fn tag(self) -> &'static str {
+        match self {
+            To::Osu => "osu",
+            To::Quaver => "quaver",
+            To::Etterna => "etterna",
+            To::AsItWas => "own",
+        }
+    }
+
     pub fn ext(self, s: &Skin) -> &'static str {
         match self {
             To::Osu => "osk",
@@ -920,32 +1099,44 @@ impl To {
     }
 }
 
-/// One skin for any of the games, whatever game it came from, with your changes in it. It becomes an osu! skin
-/// first, so the other two only have one kind of skin to start from.
+/// One skin for any of the games, whatever game it came from, with your changes in it.
 pub fn export(st: &Store, s: &Arc<Skin>, game: To, to: &Path) -> Result<(), String> {
-    if game == To::AsItWas && !(s.kind == Kind::Osu && s.made_here()) {
-        return pack(s, to);
-    }
     let making = st.dir.join("making").join("export");
-    let _ = fs::remove_dir_all(&making);
-    let source = Source::new(st, s);
-    let make = |name: &str, parts: &[&'static str], color: usize| {
+    let files = if game == To::AsItWas {
+        let changed = s.kind == Kind::Osu && s.made_here();
+        if changed {
+            made_for(&Source::new(st, s), game, &making, st.settings.line_up)?
+        } else {
+            unpacked(s)?
+        }
+    } else {
+        made_for(&Source::for_game(st, s, Some(game)), game, &making, st.settings.line_up)?
+    };
+    write_zip(to, &files)
+}
+
+/// The files a game gets for a skin. It becomes an osu! skin first, in the folder `making`, so the other two only
+/// have one kind of skin to start from.
+pub fn made_for(source: &Source, game: To, making: &Path, line_up: bool) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let _ = fs::remove_dir_all(making);
+    let name = &source.skin.name;
+    let make = |folder: &str, parts: &[&'static str], color: usize| {
         let pick = parts.iter().map(|&part| (part, source.clone())).collect();
-        let dir = making.join(name);
+        let dir = making.join(folder);
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        build_color(&dir, "skin:export", &s.name, &pick, st.settings.line_up, color)?;
+        build_color(&dir, "skin:export", name, &pick, line_up, color)?;
         Skin::open(dir).ok_or("The skin could not be built.".to_string())
     };
     let done = (|| {
         let whole = make("whole", &PARTS.map(|p| p.0), 0)?;
         if matches!(game, To::Osu | To::AsItWas) {
-            return pack(&whole, to);
+            return unpacked(&whole);
         }
         // osu! has no beat colors, so each one becomes a skin of its own on the way
-        let colored = [4, 5, 6]
-            .iter()
-            .zip(&source.looks)
-            .any(|(&k, look)| skin::dressed(s, k, look).keys().any(|slot| slot.contains(':')));
+        let colored = (4..=7).zip(&source.looks).any(|(k, look)| {
+            let slots = skin::dressed(&source.skin, k, look);
+            slots.keys().any(|slot| slot.contains(':'))
+        });
         let colors = if colored {
             (1..8)
                 .map(|color| make(&format!("color{color}"), &["notes", "holds"], color))
@@ -954,13 +1145,58 @@ pub fn export(st: &Store, s: &Arc<Skin>, game: To, to: &Path) -> Result<(), Stri
             vec![]
         };
         let files = match game {
-            To::Quaver => crate::to_quaver::skin(&whole, &colors, &source.looks[0])?,
+            To::Quaver => crate::to_quaver::skin(&whole, &colors, &source.looks)?,
             _ => crate::to_etterna::skin(&whole, &colors)?,
         };
-        write_zip(to, &files.0)
+        Ok(files.0)
     })();
-    let _ = fs::remove_dir_all(&making);
+    let _ = fs::remove_dir_all(making);
     done
+}
+
+/// Opens the files of an exported skin again, the way they would be after loading them from a zip.
+pub fn open_files(dir: &Path, game: To, files: &[(String, Vec<u8>)]) -> Result<Skin, String> {
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let kind = match game {
+        To::Quaver => "quaver",
+        To::Etterna => "sm",
+        _ => "",
+    };
+    let (mut ini, mut texts, mut dims, mut list) =
+        (String::new(), serde_json::Map::new(), serde_json::Map::new(), vec![]);
+    for (path, bytes) in files {
+        // Etterna's skin sits in a folder of its own
+        let path = match path.strip_prefix("NoteSkins/dance/").and_then(|p| p.split_once('/')) {
+            Some((_, rest)) => rest,
+            None if game == To::Etterna => continue,
+            None => path,
+        };
+        let path = skin::norm(path);
+        if path == "skin.ini" {
+            ini = String::from_utf8_lossy(bytes).into();
+            continue;
+        }
+        if path.ends_with(".lua") || path == "metrics.ini" {
+            texts.insert(path, String::from_utf8_lossy(bytes).into());
+            continue;
+        }
+        let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format();
+        if let Some((w, h)) = reader.ok().and_then(|r| r.into_dimensions().ok()) {
+            if !kind.is_empty() {
+                dims.insert(path.clone(), json!([w, h]));
+            }
+        }
+        let stored = format!("{:04}", list.len());
+        fs::write(dir.join(&stored), bytes).map_err(|e| e.to_string())?;
+        list.push(json!([path, stored]))
+    }
+    let meta = json!({
+        "id": "skin:view", "name": "view", "kind": kind, "ini": ini, "texts": texts, "dims": dims, "total": list.len(),
+    });
+    let whole = json!({ "v": 2, "meta": meta, "files": list }).to_string();
+    fs::write(dir.join("skin.json"), whole).map_err(|e| e.to_string())?;
+    Skin::open(dir.into()).ok_or("The skin could not be opened.".into())
 }
 
 fn write_zip(to: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {

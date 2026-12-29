@@ -1,5 +1,6 @@
 //! The play screen: lanes, notes, combo and the rest, and the graph of your hits.
 use crate::{
+    forge::To,
     game::*,
     gfx::*,
     input,
@@ -26,6 +27,8 @@ pub struct Frame<'a> {
     pub keys: Option<&'a [String]>,
     pub mini: bool,
     pub edit: bool,
+    /// Another game to look like, and the skin its numbers and words come from.
+    pub game: Option<(To, Option<&'a Ready>)>,
     pub boxes: Option<&'a std::cell::RefCell<Vec<(&'static str, (f32, f32, f32, f32))>>>,
 }
 
@@ -228,6 +231,9 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
     if f.hitboxes {
         hit_boxes(p, f, &g, skin, px, h)
     }
+    if let Some((game, skin)) = f.game {
+        return around(p, f, game, skin, &g, w, h);
+    }
     // combo, hit name, timing bar, score, counts and health
     let at = |id: &'static str, q: &Place, a: f32, b: f32, c: f32| {
         let size = |s: f32| (s * a, if c > 0. { c } else { s * b });
@@ -240,7 +246,9 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
         let (x, y, s) = at("combo", &look.combo, 2.4, 1.1, 0.);
         p.turned(x, y, look.combo.turn);
         let t = r.combo.to_string();
-        if !skin.map_or(false, |q| digits(p, &q.combo, q.setup.number_overlap[0], &t, x, y, s)) {
+        if !skin.map_or(false, |q| {
+            digits(p, &q.combo, q.setup.number_overlap[0], &t, x, y, s, 0.5)
+        }) {
             p.loud(&t, x, y, s, WHITE, Align::Center)
         }
     }
@@ -285,7 +293,9 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
         let (x, y, s) = at("score", &look.score, 4.7, 1.2, 0.);
         p.turned(x, y, look.score.turn);
         let t = format!("{:.2}%", r.percent());
-        if !skin.map_or(false, |q| digits(p, &q.score, q.setup.number_overlap[1], &t, x, y, s)) {
+        if !skin.map_or(false, |q| {
+            digits(p, &q.score, q.setup.number_overlap[1], &t, x, y, s, 0.5)
+        }) {
             p.loud(&t, x, y, s, WHITE, Align::Center)
         }
     }
@@ -336,6 +346,149 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
     p.rect(0., 0., w * (now / r.end).clamp(0., 1.) as f32, 4., WHITE);
 }
 
+/// What another game shows around the lanes, where it shows it.
+fn around(p: &mut Pen, f: &Frame, game: To, skin: Option<&Ready>, g: &Geo, w: f32, h: f32) {
+    let (look, run) = (f.look, f.run);
+    let line = h / crate::forge::HUD_LINES;
+    let middle = g.left + g.lane_width * run.lanes.len() as f32 / 2.;
+    let place = |id: &str| look.extras.get(id).filter(|x| x.on);
+    let number = |p: &mut Pen, id: &'static str, font: usize, text: &str, x: f32, y: f32, size: f32| {
+        let s = size * line;
+        let wide = text.len() as f32 * s * 0.62;
+        // osu! keeps its score against the right side
+        let right = game == To::Osu && id == "score";
+        f.mark(id, if right { x - wide / 2. } else { x }, y, wide, s * 1.1);
+        let drawn = skin.map_or(false, |k| {
+            let set = if font == 0 { &k.combo } else { &k.score };
+            digits(
+                p,
+                set,
+                k.setup.number_overlap[font],
+                text,
+                x,
+                y,
+                s,
+                if right { 1. } else { 0.5 },
+            )
+        });
+        if !drawn {
+            p.loud(text, x, y, s, WHITE, if right { Align::Right } else { Align::Center })
+        }
+    };
+    let accuracy = format!("{:.2}%", run.percent());
+    let points = format!(
+        "{:07}",
+        (run.percent() * 10000. * run.combo as f64 / 100.) as u64 % 10_000_000
+    );
+    if look.combo.on {
+        let x = if game == To::Quaver { look.combo.x * w } else { middle };
+        if game != To::Etterna {
+            let text = run.combo.max(1).to_string();
+            number(p, "combo", 0, &text, x, look.combo.y * h, look.combo.size)
+        }
+    }
+    if look.judge.on {
+        let j = run.last.unwrap_or(0);
+        let age = ((run.now - run.last_at) / run.rate).clamp(0., 0.25);
+        let (x, y, s) = (middle, look.judge.y * h, look.judge.size * line);
+        f.mark("judge", x, y, s * 5.4, s * 1.2);
+        p.turned(x, y, look.judge.turn);
+        if !skin.map_or(false, |k| verdict(p, k, j, age, x, y, look.judge.size, h, 1.)) {
+            p.loud(NAMES[j], x, y, s, TONES[j], Align::Center)
+        }
+        p.straight()
+    }
+    match game {
+        To::Quaver => {
+            if look.score.on {
+                number(
+                    p,
+                    "score",
+                    1,
+                    &accuracy,
+                    look.score.x * w,
+                    look.score.y * h,
+                    look.score.size,
+                )
+            }
+            for (id, text) in [("points", points.as_str()), ("rating", "25.42"), ("kps", "12")] {
+                if let Some(q) = place(id) {
+                    let id = match id {
+                        "points" => "points",
+                        "rating" => "rating",
+                        _ => "kps",
+                    };
+                    number(p, id, 1, text, q.x * w, q.y * h, q.size)
+                }
+            }
+            if let Some(q) = place("time") {
+                // always in the lower corners, in Quaver's own numbers
+                let s = q.size * line;
+                let y = h - s * 0.5 - 13. * line * 0.65;
+                let color = [22. / 255., 174. / 255., 247. / 255., 1.];
+                p.loud("00:42", 10. * line + s * 1.35, y, s, color, Align::Center);
+                p.loud("-01:23", w - 10. * line - s * 1.6, y, s, color, Align::Center);
+                p.rect(0., h - 3. * line, w * 0.33, 3. * line, color);
+                f.mark("time", 10. * line + s * 1.35, y, s * 2.7, s * 1.1)
+            }
+            if look.error.on {
+                let (x, y, wide) = (look.error.x * w, look.error.y * h, look.error.size * line);
+                f.mark("error", x, y, wide, 22. * line);
+                p.rect(x - line, y - 7. * line, 2. * line, 14. * line, WHITE);
+                for (d, _) in run.errs.iter().rev().take(12) {
+                    p.rect(
+                        x + (*d / 0.164) as f32 * wide / 2.,
+                        y - 5. * line,
+                        2. * line,
+                        10. * line,
+                        SOFT,
+                    )
+                }
+            }
+            if look.health.on {
+                let (x, y, wide) = (look.health.x * w, look.health.y * h, look.health.size * line);
+                f.mark("health", x, y, wide, 14. * line);
+                p.rect(x - wide / 2., y - 6. * line, wide, 12. * line, BLACK);
+                let inner = wide - 4. * line;
+                p.rect(x - inner / 2., y - 4. * line, inner, 8. * line, grey(58));
+                p.rect(x - inner / 2., y - 4. * line, inner * 0.7, 8. * line, WHITE)
+            }
+            if look.counts.on {
+                let block = 8.6 * look.counts.size * line;
+                let gap = 5. * h / 1080.;
+                let side = (block - 5. * gap) / 6.;
+                let (x, y) = (look.counts.x * w, look.counts.y * h);
+                f.mark("counts", x, y, side, block);
+                let colors = [
+                    (251, 255, 182),
+                    (255, 231, 107),
+                    (86, 254, 110),
+                    (0, 209, 255),
+                    (217, 107, 206),
+                    (249, 100, 93),
+                ];
+                for (i, (name, c)) in ["MV", "PF", "GR", "GD", "OK", "MS"].iter().zip(colors).enumerate() {
+                    let top = y - block / 2. + i as f32 * (side + gap);
+                    let color = [c.0 as f32 / 255., c.1 as f32 / 255., c.2 as f32 / 255., 1.];
+                    p.rect(x - side / 2., top, side, side, BLACK);
+                    p.outline(x - side / 2., top, side, side, 0., 2. * line, color);
+                    p.text(name, x, top + side / 2., side * 0.36, false, WHITE, Align::Center)
+                }
+            }
+        }
+        To::Osu => {
+            if look.score.on {
+                // osu! draws the score, and the accuracy under it at 0.6 of that
+                let s = look.score.size;
+                let (x, y) = (w - 6. * line, (s * 0.55 + 4.) * line);
+                number(p, "score", 1, &accuracy, x, y + s * line * 0.95, s * 0.6);
+                number(p, "score", 1, &points, x, y, s)
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The turns an arrow mine can have, in the order their pictures are made.
 pub const TURNS: [f32; 8] = [0., -90., 90., 180., 45., 135., -45., -135.];
 
@@ -343,6 +496,7 @@ fn turn_of(k: usize, c: usize) -> usize {
     let l: &[usize] = match k {
         4 => &[0, 1, 2, 3],
         5 => &[0, 1, 0, 2, 3],
+        7 => &[0, 4, 1, 0, 2, 5, 3],
         _ => &[0, 4, 1, 2, 5, 3],
     };
     l[c]
@@ -608,7 +762,7 @@ pub const PLAIN: Put = Put {
     joins: false,
 };
 /// Numbers from the skin. False: this skin has none, use ours.
-fn digits(p: &mut Pen, set: &[Part], over: f32, t: &str, x: f32, y: f32, s: f32) -> bool {
+fn digits(p: &mut Pen, set: &[Part], over: f32, t: &str, x: f32, y: f32, s: f32, side: f32) -> bool {
     let mut l: Vec<&Pic> = vec![];
     for c in t.chars() {
         let i = match c {
@@ -643,7 +797,13 @@ fn digits(p: &mut Pen, set: &[Part], over: f32, t: &str, x: f32, y: f32, s: f32)
     let y = y - y_off * z;
     let o = over * z;
     let w = l.iter().map(|i| i.width * z).sum::<f32>() - o * (l.len() - 1) as f32;
-    let mut q = x - w / 2.;
+    // some skins have wide, mostly empty pictures that overlap a lot; then what you see of them is centered
+    let mut q = x - w * side;
+    if let (true, Some(last)) = (over > l[0].width * 0.3, l.last()) {
+        let step: f32 = l.iter().take(l.len() - 1).map(|i| i.width * z - o).sum();
+        let (from, to) = (l[0].bounds[0] * l[0].width * z, step + last.bounds[2] * last.width * z);
+        q = x - from - (to - from) * side
+    }
     for i in l {
         p.picture(i.texture, q, y - i.height * z / 2., i.width * z, i.height * z, PLAIN);
         q += i.width * z - o
@@ -1060,6 +1220,13 @@ fn skinned(p: &mut Pen, f: &Frame, s: &Ready, g: &Geo, px: f32, _w: f32, h: f32,
                     } else {
                         0.
                     };
+                    // where a see-through body and end overlap a little you would see a line
+                    let over = match tl.as_ref().filter(|_| b.glass && tt.shown && !sm) {
+                        Some(t) if q.flip => end + (1. - t.0.rows[0]) * t.2 - top,
+                        Some(t) => end + t.0.rows[1] * t.2 - top,
+                        None => 0.,
+                    };
+                    let skip = if over < w * 0.05 { skip.max(over) } else { skip };
                     let (x, a, e) = (cx - bw / 2., (top + skip).max(-4.), (top + len).min(h + 4.));
                     if e > a {
                         if q.body == 0 || natural < 6. {

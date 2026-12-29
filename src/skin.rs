@@ -56,7 +56,7 @@ impl Spec {
         }
     }
 
-    /// The way the site writes it down.
+    /// The way it is saved.
     pub fn text(&self) -> String {
         if self.rows == 0 {
             self.file.clone()
@@ -264,13 +264,14 @@ pub struct Skin {
 const HITS: [&str; 6] = ["300g", "300", "200", "100", "50", "0"];
 
 fn lane_name(k: usize, c: usize) -> char {
-    [b"1221".as_slice(), b"12S21", b"121121"][k - 4][c] as char
+    [b"1221".as_slice(), b"12S21", b"121121", b"121S121"][k - 4][c] as char
 }
 
 fn pads(k: usize) -> &'static [&'static str] {
     match k {
         4 => &["left", "down", "up", "right"],
         5 => &["left", "down", "center", "up", "right"],
+        7 => &["left", "upleft", "down", "center", "up", "upright", "right"],
         _ => &["left", "upleft", "down", "up", "upright", "right"],
     }
 }
@@ -878,6 +879,15 @@ impl Skin {
             .find_map(|(r, t)| self.sm_get(r, button, deg, deep + 1).map(|s| zoomed(s, t)))
     }
 
+    /// The buttons of an Etterna skin. Its 7 keys have names of their own, if the skin is made for them.
+    fn sm_lanes(&self, k: usize) -> &'static [&'static str] {
+        if k == 7 && self.have.iter().any(|f| f.starts_with("key1 ")) {
+            &["key1", "key2", "key3", "key4", "key5", "key6", "key7"]
+        } else {
+            pads(k)
+        }
+    }
+
     fn sm_slots(&self, k: usize) -> Slots {
         let l = self.lib();
         let mut o = Slots::new();
@@ -916,7 +926,7 @@ impl Skin {
                     }
                 })
         };
-        for (c, &dir) in pads(k).iter().enumerate() {
+        for (c, &dir) in self.sm_lanes(k).iter().enumerate() {
             for (p, el, inline) in [("note", "Tap Note", "notes"), ("head", "Hold Head Active", "holdhead")] {
                 match self.sm_part(dir, el, inline, &dirs(dir), &button, &turn) {
                     Some(s) if s.rows >= 4 => {
@@ -1010,7 +1020,7 @@ impl Skin {
             .files
             .iter()
             .find(|f| !f.0.starts_with("mine/") && re(r"(?i)(^|[\\/_ ])mine[^/]*\.png$").is_match(&f.0));
-        for (c, &dir) in pads(k).iter().enumerate() {
+        for (c, &dir) in self.sm_lanes(k).iter().enumerate() {
             let mut m = part(dir, "Tap Mine", "");
             if m.none() {
                 m = own.map(|f| self.sm_spec(&f.0, 0.).pictures).into()
@@ -1567,6 +1577,8 @@ pub struct Pic {
     pub bounds: [f32; 4],
     pub rows: [f32; 2],
     pub clear: bool,
+    /// You can see through its middle.
+    pub glass: bool,
 }
 
 /// A picture still in memory, with smaller copies of itself for when it is drawn small. Colors are already
@@ -1781,6 +1793,7 @@ fn picture(skin: &Skin, s: &Spec) -> Option<(Pic, Option<Image>)> {
         bounds: [0.; 4],
         rows: [0.; 2],
         clear: true,
+        glass: false,
     };
     if img.width() * img.height() <= 4
         && (s.rows == 0
@@ -1817,6 +1830,7 @@ fn picture(skin: &Skin, s: &Spec) -> Option<(Pic, Option<Image>)> {
             b[3] as f32 / h as f32,
         ]
     }
+    pic.glass = d[(h / 2 * w + w / 2) * 4 + 3] < 250;
     let near = (h.min(2000), 24usize);
     let on = |y: usize| {
         (0..near.1).any(|i| {

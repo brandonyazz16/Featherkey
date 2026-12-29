@@ -104,7 +104,7 @@ pub fn parse(text: &str) -> Song {
             beat: 0.,
         })
     }
-    s.charts.retain(|c| (4..=6).contains(&c.keys));
+    s.charts.retain(|c| (4..=7).contains(&c.keys));
     s
 }
 

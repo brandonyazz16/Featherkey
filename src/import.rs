@@ -697,6 +697,7 @@ pub fn read_sm(t: &str) -> Found {
             "dance-single" => 4,
             "pump-single" => 5,
             "dance-solo" | "pump-halfdouble" => 6,
+            "kb7-single" => 7,
             _ => 0,
         };
         if keys == 0 || g(f, "NOTES").is_empty() {
@@ -716,8 +717,8 @@ pub fn read_sm(t: &str) -> Found {
         } else {
             &*same.get_or_insert_with(|| Clock::new(&top))
         };
-        let (mut notes, mut mines, mut open): (Vec<(f64, i64, f64)>, Vec<(f64, i64)>, [Option<usize>; 6]) =
-            (vec![], vec![], [None; 6]);
+        let (mut notes, mut mines, mut open): (Vec<(f64, i64, f64)>, Vec<(f64, i64)>, [Option<usize>; 7]) =
+            (vec![], vec![], [None; 7]);
         for (m, bar) in g(f, "NOTES").split(',').enumerate() {
             let bar = strip.replace_all(bar, "").to_string();
             let rows: Vec<&str> = bar.split_whitespace().collect();
@@ -1220,7 +1221,7 @@ impl Store {
             let dir = dir_of(&f.path);
             let mut l: Vec<(Chart, Vec<Tempo>)> = vec![];
             for c in x.charts {
-                if !(4..=6).contains(&c.keys) {
+                if !(4..=7).contains(&c.keys) {
                     skip(format!("{}K", c.keys));
                     continue;
                 }
@@ -1520,6 +1521,8 @@ impl Store {
             .collect();
         let all = roots.clone();
         roots.retain(|r| !all.iter().any(|q| q != r && r.starts_with(q.as_str())));
+        // our skins for Etterna come twice, once for each of its folders
+        roots.retain(|r| !r.contains("/kb7/") || !all.contains(&r.replacen("/kb7/", "/dance/", 1)));
         let mut seen = HashSet::new();
         roots.retain(|r| seen.insert(r.clone()));
         if roots.is_empty() {

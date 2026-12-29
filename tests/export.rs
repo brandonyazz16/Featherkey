@@ -1,6 +1,6 @@
 use featherkey::{chart, export::*, store::Store};
 #[test]
-fn writes_what_the_site_writes() {
+fn writes_what_it_always_wrote() {
     let Ok(d) = std::env::var("FK_CORPUS") else { return };
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(format!("{d}/exp.json")).unwrap()).unwrap();
     let (mut n, mut bad) = (0, 0);
@@ -174,4 +174,60 @@ fn pictures_travel() {
     }
     println!("{n} exports and {m} backed up pictures are the same");
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A chart of our own with 7 keys, out to every game and back in.
+#[test]
+fn seven_keys_travel() {
+    use featherkey::chart::{Chart, Note, Song, Tempo};
+    let home = std::env::temp_dir().join("fk-seven");
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let notes: Vec<Note> = (0..56)
+        .map(|i| Note {
+            time: 1. + i as f64 * 0.125,
+            lane: i % 7,
+            end: if i % 5 == 0 { 1.25 + i as f64 * 0.125 } else { 0. },
+        })
+        .collect();
+    let song = Song {
+        title: "Seven".into(),
+        artist: "Me".into(),
+        tempo: vec![Tempo {
+            at: 0.,
+            bpm: 120.,
+            beat: 0.,
+        }],
+        charts: vec![Chart {
+            keys: 7,
+            name: "All".into(),
+            notes,
+            tempo: None,
+            editable: true,
+        }],
+        ..Default::default()
+    };
+    let same = |l: &[Note]| {
+        assert_eq!(l.len(), song.charts[0].notes.len());
+        for (a, b) in l.iter().zip(&song.charts[0].notes) {
+            assert!(a.lane == b.lane && (a.time - b.time).abs() < 0.003 && (a.end - b.end).abs() < 0.003)
+        }
+    };
+    let back = featherkey::chart::parse(&featherkey::chart::write(&song, false));
+    assert_eq!(back.charts[0].keys, 7);
+    same(&back.charts[0].notes);
+    let c = &song.charts[0];
+    for (path, text) in [
+        ("a.osu", to_osu(&song, c, "a.mp3")),
+        ("a.qua", to_qua(&song, c, "a.mp3")),
+        ("a.sm", to_sm(&song, &[c], "a.mp3")),
+    ] {
+        let mut found = featherkey::import::read(path, &text);
+        assert_eq!(found.charts.len(), 1, "{path}");
+        assert_eq!(found.charts[0].keys, 7, "{path}");
+        same(&featherkey::import::tidy_notes(
+            std::mem::take(&mut found.charts[0].notes),
+            7,
+        ))
+    }
 }

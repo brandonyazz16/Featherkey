@@ -10,8 +10,7 @@ pub struct Key {
     pub down: bool,
 }
 
-/// Physical keys, named like the site names them so saved settings carry over. The number is the keyboard's own scan
-/// code.
+/// Physical keys, with the names settings are saved under. The number is the keyboard's own scan code.
 pub const KEYS: &[(&str, u16)] = &[
     ("Escape", 1),
     ("Digit1", 2),

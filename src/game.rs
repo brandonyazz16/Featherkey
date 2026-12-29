@@ -82,7 +82,7 @@ impl Mods {
         (0..MODS.len()).filter(|&i| self.get(MODS[i].0)).collect()
     }
 
-    /// The same key the site uses, so scores carry over.
+    /// The mods as text. Scores are saved under it, so it can't change.
     pub fn key(self) -> String {
         let mut l: Vec<&str> = self.on().iter().map(|&i| MODS[i].0).collect();
         if self.cover > 0 {

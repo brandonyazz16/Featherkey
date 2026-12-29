@@ -1,5 +1,5 @@
-//! Everything the app keeps: settings, songs, scores and runs, as plain files in one folder. Also reads the site's
-//! backup .zip.
+//! Everything the app keeps: settings, songs, scores and runs, as plain files in one folder.
+//! Also reads backups.
 use crate::{
     chart::{self, Song},
     game::{Mods, Run},
@@ -87,6 +87,8 @@ pub struct Look {
     pub score: Place,
     pub counts: Place,
     pub health: Place,
+    /// What only another game shows, for the looks of skins you export: "points", "rating", "kps" and "time".
+    pub extras: BTreeMap<String, Place>,
     pub groups: BTreeMap<String, Group>,
     pub slots: BTreeMap<String, Value>,
 }
@@ -117,6 +119,7 @@ impl Default for Look {
             score: p(0.08, 0.06, 26.),
             counts: p(0.14, 0.55, 17.),
             health: p(0.5, 0.05, 260.),
+            extras: BTreeMap::new(),
             groups: BTreeMap::new(),
             slots: BTreeMap::new(),
         }
@@ -217,6 +220,21 @@ impl Look {
             score: p("score", &base.score, 14., 90.),
             counts: p("counts", &base.counts, 12., 36.),
             health: p("health", &base.health, 80., 600.),
+            extras: base
+                .extras
+                .iter()
+                .map(|(k, x)| {
+                    let saved = &v["extras"][k];
+                    let place = Place {
+                        x: n(&saved["x"], 0., 1., x.x),
+                        y: n(&saved["y"], 0., 1., x.y),
+                        size: n(&saved["s"], 8., 90., x.size),
+                        on: saved["on"].as_bool().unwrap_or(x.on),
+                        turn: 0.,
+                    };
+                    (k.clone(), place)
+                })
+                .collect(),
             groups: base.groups.clone(),
             slots: base.slots.clone(),
         };
@@ -275,6 +293,9 @@ impl Look {
             "counts": p(&self.counts),
             "health": p(&self.health),
         });
+        if !self.extras.is_empty() {
+            o["extras"] = Value::Object(self.extras.iter().map(|(k, x)| (k.clone(), p(x))).collect())
+        }
         if self.skinned {
             o["slots"] = Value::Object(self.slots.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
             o["groups"] = Value::Object(
@@ -313,6 +334,8 @@ pub struct Settings {
     pub mods: Mods,
     pub look: Look,
     pub layout_name: String,
+    /// What this layout is before anyone changes it.
+    untouched: Look,
     pub skin: String,
     pub even_holds: bool,
     pub line_up: bool,
@@ -333,7 +356,7 @@ pub struct Settings {
     pub pick: usize,
     pub best_tab: bool,
     pub best: BTreeMap<String, f64>,
-    rest: Map<String, Value>,
+    pub rest: Map<String, Value>,
 }
 
 impl Default for Settings {
@@ -354,11 +377,13 @@ impl Default for Settings {
                 (4, k(&["KeyD", "KeyF", "KeyJ", "KeyK"])),
                 (5, k(&["KeyD", "KeyF", "Space", "KeyJ", "KeyK"])),
                 (6, k(&["KeyS", "KeyD", "KeyF", "KeyJ", "KeyK", "KeyL"])),
+                (7, k(&["KeyS", "KeyD", "KeyF", "Space", "KeyJ", "KeyK", "KeyL"])),
             ]
             .into(),
             mods: Mods::default(),
             look: Look::default(),
             layout_name: "plain".into(),
+            untouched: Look::default(),
             skin: String::new(),
             even_holds: true,
             line_up: true,
@@ -405,8 +430,7 @@ fn within(v: &Value, a: f64, b: f64, d: f64) -> f64 {
 }
 
 impl Settings {
-    /// Reads our own file or the site's; they share the same names. Anything missing or impossible keeps its normal
-    /// value.
+    /// Reads the settings file. Anything missing or impossible keeps its normal value.
     pub fn read(&mut self, v: &Value) {
         let Some(o) = v.as_object() else { return };
         let s = self;
@@ -421,7 +445,7 @@ impl Settings {
         s.back_play = within(&v["backPlay"], 0., 100., s.back_play as f64) as u32;
         s.menu_song = v["menuSong"].as_bool().unwrap_or(s.menu_song);
         s.best_tab = v["runTab"].as_str().map_or(s.best_tab, |x| x == "best");
-        for k in [4usize, 5, 6] {
+        for k in 4usize..=7 {
             let l = strings(&v["keys"][k.to_string()]);
             if l.len() == k && l.iter().all(|x| crate::input::code_of(x) != 0) {
                 s.keys.insert(k, l);
@@ -515,6 +539,7 @@ impl Settings {
     pub fn use_look(&mut self, key: &str, base: Look) {
         self.keep_look();
         let v = self.rest.get("looks").map_or(Value::Null, |l| l[key].clone());
+        self.untouched = base.clone();
         self.look = if v.is_object() { Look::read(&v, &base) } else { base };
         self.layout_name = key.into()
     }
@@ -535,7 +560,20 @@ impl Settings {
         if !l.is_object() {
             *l = json!({})
         }
-        l[&self.layout_name] = self.look.write()
+        let mut looks = l.take();
+        Self::note_look(&mut looks, self);
+        self.rest.insert("looks".into(), looks);
+    }
+
+    /// A look for another game that is still untouched isn't saved, so it keeps following your own.
+    fn note_look(looks: &mut Value, s: &Settings) {
+        if s.layout_name.contains('@') && s.look == s.untouched {
+            if let Some(l) = looks.as_object_mut() {
+                l.remove(&s.layout_name);
+            }
+        } else {
+            looks[&s.layout_name] = s.look.write()
+        }
     }
 
     /// Back to the skin's own layout.
@@ -584,7 +622,7 @@ impl Settings {
         if !looks.is_object() {
             looks = json!({})
         }
-        looks[&self.layout_name] = self.look.write();
+        Self::note_look(&mut looks, self);
         o.remove("ui");
         let d = &self.video;
         let add = json!({ "speed": self.speed, "rate": self.rate, "judge": self.judge, "rel": self.timed_releases, "offset": self.offset, "vol": self.volume, "menuSong": self.menu_song, "backTitle": self.back_menu, "backWide": self.back_wide, "backPlay": self.back_play, "runTab": if self.best_tab { "best" } else { "last" }, "keys": self.keys.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(), "mods": m, "looks": looks, "skin": self.skin, "even": self.even_holds, "fit": self.line_up, "boxes": self.boxes, "keepPitch": self.keep_pitch, "blockWindowsKey": self.no_win, "accuracy": if self.osu_acc { "osu" } else { "etterna" }, "bestOsu": self.best_osu, "difficulty": if self.etterna { "etterna" } else { "osu" }, "mine": MINES[self.mine].0, "star": self.starred, "pin": self.pinned, "folders": self.folders, "where": self.folder_of, "open": self.open, "song": self.song, "pick": self.pick, "best": self.best,

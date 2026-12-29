@@ -15,6 +15,7 @@ pub mod flat;
 pub mod forge;
 
 pub mod game;
+pub mod games;
 
 pub mod gfx;
 

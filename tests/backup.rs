@@ -1,5 +1,5 @@
 #[test]
-fn reads_the_sites_backup() {
+fn reads_an_old_backup() {
     let Ok(p) = std::env::var("FK_BACKUP") else { return };
     let d = std::env::temp_dir().join("fk-test");
     let _ = std::fs::remove_dir_all(&d);

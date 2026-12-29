@@ -229,12 +229,12 @@ pub fn to_sm(s: &Song, charts: &[&Chart], audio: &str) -> String {
     for c in l {
         let i = *used.entry(c.keys).and_modify(|x| *x += 1).or_insert(0);
         let slot = ["Easy", "Medium", "Hard", "Challenge"].get(i).unwrap_or(&"Edit");
-        let mut cells: HashMap<i64, [u8; 6]> = HashMap::new();
+        let mut cells: HashMap<i64, [u8; 7]> = HashMap::new();
         let mut put = |mut r: i64, l: usize, x: u8| {
             while x == b'3' && r > 0 && cells.get(&r).map_or(false, |q| q[l] != b'0') {
                 r -= 1
             }
-            let q = cells.entry(r).or_insert([b'0'; 6]);
+            let q = cells.entry(r).or_insert([b'0'; 7]);
             if q[l] == b'0' {
                 q[l] = x
             }
@@ -268,7 +268,10 @@ pub fn to_sm(s: &Song, charts: &[&Chart], audio: &str) -> String {
         let nps = c.notes.len() as f64 / (c.notes[c.notes.len() - 1].time - c.notes[0].time).max(1.);
         o.extend([
             "#NOTES:".into(),
-            format!("     {}:", ["dance-single", "pump-single", "dance-solo"][c.keys - 4]),
+            format!(
+                "     {}:",
+                ["dance-single", "pump-single", "dance-solo", "kb7-single"][c.keys - 4]
+            ),
             format!("     {}:", v(&c.name)),
             format!("     {slot}:"),
             format!("     {}:", (nps * 2. + 0.5).floor().max(1.)),
@@ -503,7 +506,7 @@ pub struct Want {
 }
 
 const SORTING: [&str; 7] = ["star", "pin", "where", "folders", "open", "song", "pick"];
-/// Everything in one .zip. The site can read it too.
+/// Everything in one .zip.
 pub fn backup(st: &Store, w: Want, to: &Path, say: &mut dyn FnMut(String)) -> Result<String, String> {
     let part = to.with_extension("part");
     let mut z = Zip(zip::ZipWriter::new(BufWriter::new(

@@ -32,6 +32,7 @@ fn frame_time() {
         mini: false,
         edit: false,
         boxes: None,
+        game: None,
     };
     let mut p = Pen::blank(1920, 1080);
     field::draw(&mut p, &f, 1920., 1080.);

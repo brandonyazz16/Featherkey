@@ -43,6 +43,8 @@ fn knob(b: &Box4, deg: f32) -> ((f32, f32), f32) {
 
 pub struct Edit {
     pub run: Run,
+    /// It plays a small chart of our own, without music.
+    demo: bool,
     pub(super) from: f64,
     pub(super) clock: Instant,
     pub selected: String,
@@ -76,12 +78,12 @@ fn part<'a>(l: &'a mut Look, id: &str) -> Option<&'a mut Place> {
         "score" => &mut l.score,
         "health" => &mut l.health,
         "counts" => &mut l.counts,
-        _ => return None,
+        _ => return l.extras.get_mut(id),
     })
 }
 
 fn is_part(id: &str) -> bool {
-    PARTS.iter().any(|p| p.0 == id)
+    PARTS.iter().any(|p| p.0 == id) || matches!(id, "points" | "rating" | "kps" | "time")
 }
 
 fn color<'a>(l: &'a mut Look, id: &str) -> &'a mut [u8; 3] {
@@ -176,18 +178,56 @@ fn short(f: &str) -> String {
     o.replace(" 1x1", "").trim().to_string()
 }
 
+impl Edit {
+    /// Another look came in, so there is nothing to undo.
+    pub(super) fn start_over(&mut self, look: Look, speed: f64) {
+        self.past.clear();
+        self.was = (look, speed)
+    }
+}
+
 impl Core {
-    pub(super) fn customize(&mut self) {
-        let st = self.st();
-        let s = &st.songs[self.song];
-        let c = &s.charts[st.settings.pick];
-        if c.notes.is_empty() {
-            self.message = "This chart is empty.".into();
-            return;
+    /// What you can move here, with its name and the sizes it can have.
+    fn parts(&self) -> Vec<(&'static str, &'static str, f32, f32)> {
+        match &self.target {
+            Some(t) => super::target::parts(t.game),
+            None => PARTS.to_vec(),
         }
+    }
+
+    fn sizes(&self, id: &str) -> (f32, f32) {
+        self.parts()
+            .iter()
+            .find(|x| x.0 == id)
+            .map_or((8., 90.), |x| (x.2, x.3))
+    }
+
+    /// Plays the chart you are on, or a small one of our own for another key count.
+    pub(super) fn edit_run(&mut self, keys: usize) {
+        let own = {
+            let st = self.st();
+            let chart = &st.songs[self.song].charts[st.settings.pick];
+            (chart.keys == keys).then(|| self.chart_run())
+        };
+        let demo = own.is_none();
+        let mut run = own.unwrap_or_else(|| super::peek::demo(keys));
+        let from = if run.end > 30. {
+            20f64.max(run.start - 1.)
+        } else {
+            run.start - 1.
+        };
+        run.skip_to(from);
+        let e = self.edit.as_mut().unwrap();
+        (e.run, e.from, e.demo, e.clock) = (run, from, demo, Instant::now());
+        e.boxes.clear()
+    }
+
+    fn chart_run(&self) -> Run {
+        let st = self.st();
+        let song = &st.songs[self.song];
         let mut run = Run::new(
-            s,
-            c,
+            song,
+            &song.charts[st.settings.pick],
             true,
             st.settings.rate,
             4,
@@ -197,6 +237,18 @@ impl Core {
             &Extras::default(),
         );
         run.osu_on = st.settings.osu_acc;
+        run
+    }
+
+    pub(super) fn customize(&mut self) {
+        let st = self.st();
+        let s = &st.songs[self.song];
+        let c = &s.charts[st.settings.pick];
+        if c.notes.is_empty() {
+            self.message = "This chart is empty.".into();
+            return;
+        }
+        let mut run = self.chart_run();
         let from = if run.end > 30. {
             20f64.max(run.start - 1.)
         } else {
@@ -210,6 +262,7 @@ impl Core {
         let was = (st.settings.look.clone(), st.settings.speed);
         self.edit = Some(Box::new(Edit {
             run,
+            demo: false,
             from,
             clock: Instant::now(),
             selected: "lanes".into(),
@@ -261,11 +314,12 @@ impl Core {
             self.old_thumbs.extend(e.first)
         }
         self.save();
+        self.leave_target();
         self.menu()
     }
 
     /// Remembers the last state for Undo, once a change is finished.
-    fn keep_edit(&mut self) {
+    pub(super) fn keep_edit(&mut self) {
         let now = (self.cfg().look.clone(), self.cfg().speed);
         let e = self.edit.as_mut().unwrap();
         if now != e.was {
@@ -341,7 +395,7 @@ impl Core {
     }
 
     /// The picked skin, when there is one.
-    fn my_skin(&self) -> Option<Arc<Skin>> {
+    pub(super) fn my_skin(&self) -> Option<Arc<Skin>> {
         let id = &self.cfg().skin;
         self.st().skins.iter().find(|s| s.id == *id).cloned()
     }
@@ -370,6 +424,10 @@ impl Core {
         e.boxes.iter().rev().find(|b| b.0 == id).map(|b| b.1)
     }
 
+    fn can_turn(&self, id: &str) -> bool {
+        id != "lanes" && (self.target.is_none() || id == "judge")
+    }
+
     fn angle(&self, id: &str) -> f32 {
         part(&mut self.cfg().look.clone(), id).map_or(0., |p| p.turn)
     }
@@ -389,6 +447,10 @@ impl Core {
 
     /// How far above the line a skin's notes sit, and how tall they are.
     fn lift(&self, g: &field::Geo) -> (f32, f32) {
+        // Etterna puts notes in the middle of the line
+        if matches!(&self.target, Some(t) if t.game == crate::forge::To::Etterna) {
+            return (0., g.lane_width);
+        }
         match &self.ready {
             Some((r, _)) if self.cfg().look.skinned => {
                 let s = &r.setup;
@@ -412,7 +474,7 @@ impl Core {
             })
         };
         let l = self.edit_box("lanes")?;
-        for p in PARTS.iter().rev().filter(|p| p.0 != "lanes") {
+        for p in self.parts().iter().rev().filter(|p| p.0 != "lanes") {
             if inside(p.0) {
                 return Some(p.0.into());
             }
@@ -478,7 +540,7 @@ impl Core {
 
     fn resize_sel(&mut self, up: bool) {
         let sel = self.edit.as_ref().unwrap().selected.clone();
-        if self.mods_down.1 {
+        if self.mods_down.1 && self.can_turn(&sel) {
             if let Some(p) = part(&mut self.set().look, &sel) {
                 let a = p.turn + if up { 5. } else { -5. };
                 p.turn = if a > 180. {
@@ -497,12 +559,12 @@ impl Core {
                 .round()
                 .clamp(a, b)
         };
+        let (least, most) = self.sizes(&sel);
         let u = &mut self.set().look;
         if sel == "lanes" {
             u.lane = go(u.lane, 20., 160.)
         } else if let Some(p) = part(u, &sel) {
-            let r = PARTS.iter().find(|x| x.0 == sel).unwrap();
-            p.size = go(p.size, r.2, r.3)
+            p.size = go(p.size, least, most)
         } else if sel != "snd" {
             let v = go(u.group(&sel).size, 20., 250.);
             u.resize(&sel, v)
@@ -511,13 +573,37 @@ impl Core {
     }
 
     pub(super) fn edit_screen(&mut self, p: &mut Pen, dt: f32) {
-        let (w, h) = (p.width(), p.height());
+        let (full, h) = (p.width(), p.height());
+        let pw = 392f32.min(full * 0.6);
+        let px = if self.edit.as_ref().unwrap().left {
+            0.
+        } else {
+            full - pw
+        };
+        let mouse = (self.ui.x, self.ui.y);
+        // another game gets its whole screen beside the panel, since things sit in all of its corners
+        let small = self.target.as_ref().map(|_| {
+            let wide = h * 16. / 9.;
+            let scale = ((full - pw) / wide).min(1.);
+            let x = if px > 0. { 0. } else { pw } + (full - pw - wide * scale) / 2.;
+            (x, (h - h * scale) / 2., scale)
+        });
+        let w = if small.is_some() { h * 16. / 9. } else { full };
+        if let Some((x, y, scale)) = small {
+            p.rect(0., 0., full, h, PANEL);
+            p.clip(x, y, w * scale, h * scale);
+            p.place(x, y, scale);
+            p.rect(0., 0., w, h, BLACK);
+            self.ui.x = (mouse.0 - x) / scale;
+            self.ui.y = (mouse.1 - y) / scale
+        }
         self.edit_pictures();
         let auto = self
             .audio
             .playing()
             .then(|| self.audio.at(Instant::now(), self.cfg().rate))
-            .flatten();
+            .flatten()
+            .filter(|_| !self.edit.as_ref().unwrap().demo);
         let offset = self.cfg().offset / 1000.;
         let rate = self.cfg().rate;
         {
@@ -540,18 +626,29 @@ impl Core {
             e.run.rate = rate;
             e.run.update(t);
         }
+        let still = !self.ui.held && self.ui.drag.is_none();
+        self.target_tick(p, still);
         let boxes = RefCell::new(vec![]);
         let set = self.cfg().clone();
         {
             let e = self.edit.as_ref().unwrap();
+            let own = self.ready.as_ref().map(|x| &*x.0);
+            let around = self.target.as_ref().map(|t| (t.game, own));
+            // the exported skin itself, or ours while it is still being made
+            let view = self.target_view();
+            let exported = view.is_some();
+            let (skin, look) = match view {
+                Some((ready, look)) => (Some(ready), look),
+                None => (own, set.look.clone()),
+            };
             field::draw(
                 p,
                 &field::Frame {
                     run: &e.run,
-                    look: &set.look,
-                    skin: self.ready.as_ref().map(|x| &*x.0),
-                    even: set.even_holds,
-                    line_up: set.line_up,
+                    look: &look,
+                    skin,
+                    even: set.even_holds && !exported,
+                    line_up: set.line_up && !exported,
                     speed: set.speed,
                     mine: set.mine,
                     hitboxes: set.boxes,
@@ -559,6 +656,7 @@ impl Core {
                     keys: None,
                     mini: false,
                     edit: true,
+                    game: around,
                     boxes: Some(&boxes),
                 },
                 w,
@@ -567,9 +665,9 @@ impl Core {
         }
         self.edit.as_mut().unwrap().boxes = boxes.into_inner();
         // the picked part gets an outline, and a line down the middle while it is centered
-        let (sel, dragging, left) = {
+        let (sel, dragging) = {
             let e = self.edit.as_ref().unwrap();
-            (e.selected.clone(), e.drag.is_some(), e.left)
+            (e.selected.clone(), e.drag.is_some())
         };
         let gone = if sel == "lanes" {
             false
@@ -586,7 +684,7 @@ impl Core {
                 p.outline(x - 1., y - 1., b.2 + 2., b.3 + 2., 0., 4., BLACK);
                 p.outline(x, y, b.2, b.3, 0., 2., WHITE);
                 p.straight();
-                if is_part(&sel) && sel != "lanes" {
+                if is_part(&sel) && self.can_turn(&sel) {
                     let ((kx, ky), _) = knob(&b, a);
                     p.disc(kx, ky, 9., BLACK);
                     p.disc(kx, ky, 7., WHITE);
@@ -602,9 +700,11 @@ impl Core {
                 }
             }
         }
-        let pw = 392f32.min(w * 0.6);
-        let px = if left { 0. } else { w - pw };
-        let on_panel = self.ui.over(px, 0., pw, h) && !dragging;
+        let on_panel = !dragging
+            && match small {
+                Some(_) => !self.ui.over(0., 0., w, h),
+                None => self.ui.over(px, 0., pw, h),
+            };
         if dragging {
             let (x, y) = {
                 let d = self.edit.as_ref().unwrap().drag.as_ref().unwrap();
@@ -623,7 +723,7 @@ impl Core {
             }
         } else if !on_panel && self.ui.drag.is_none() {
             let on_knob = is_part(&sel)
-                && sel != "lanes"
+                && self.can_turn(&sel)
                 && !gone
                 && self.edit_box(&sel).map_or(false, |b| {
                     let ((kx, ky), _) = knob(&b, self.angle(&sel));
@@ -672,7 +772,12 @@ impl Core {
             self.edit.as_mut().unwrap().wheel = None;
             self.keep_edit()
         }
-        p.fade = if dragging { 0.12 } else { 1. };
+        if small.is_some() {
+            p.unplace();
+            p.unclip();
+            (self.ui.x, self.ui.y) = mouse
+        }
+        p.fade = if dragging && small.is_none() { 0.12 } else { 1. };
         self.ui.off = dragging;
         self.edit_panel(p, px, pw, h, dt);
         self.ui.off = false;
@@ -721,13 +826,17 @@ impl Core {
             false,
         ) {
             if sure {
+                let keys = self.edit.as_ref().unwrap().run.lanes.len();
+                let game = self.target.as_ref().map(|t| t.game);
                 let base = self
                     .my_skin()
-                    .map_or(Look::default(), |s| s.look(self.edit.as_ref().unwrap().run.lanes.len()));
-                let swap = !u.slots.is_empty();
+                    .map_or(Look::default(), |s| crate::forge::first_look(self.st(), &s, keys, game));
+                let swap = u.slots != base.slots;
                 let s = self.set();
                 s.look = base;
-                s.speed = 24.;
+                if game.is_none() {
+                    s.speed = 24.
+                }
                 if swap {
                     self.redress()
                 }
@@ -765,68 +874,11 @@ impl Core {
         }
         let start = top - (self.edit.as_ref().unwrap().scroll * p.zoom).round() / p.zoom;
         let mut y = start;
-        // skin
-        let count = self.st().skins.len() + 1;
-        let at = self
-            .st()
-            .skins
-            .iter()
-            .position(|s| s.id == set.skin)
-            .map_or(0, |i| i + 1);
-        // the plain look comes first
-        let skin = |st: &Store, i: usize| match i.checked_sub(1) {
-            Some(i) => (st.skins[i].id.clone(), st.skins[i].name.clone()),
-            None => (String::new(), "Plain".to_string()),
-        };
-        p.text("Skin", x, y + 10., 15., false, SOFT, Align::Left);
-        p.text(
-            &format!("{} of {}", at + 1, count),
-            x + w,
-            y + 10.,
-            14.,
-            false,
-            SOFT,
-            Align::Right,
-        );
-        y += 24.;
-        let mut to = None;
-        if self.icon(p, x, y, 44., 42., Icon::Left, false, true) {
-            to = Some((at + count - 1) % count)
-        }
-        if count > 1 && !self.ui.off {
-            for (bx, i) in [(x, at + count - 1), (x + w - 44., at + 1)] {
-                if self.ui.over(bx, y, 44., 42.) {
-                    self.peek_at(&skin(self.st(), i % count).0, px, px + pw)
-                }
-            }
-        }
-        if self.icon(p, x + w - 44., y, 44., 42., Icon::Right, false, true) {
-            to = Some((at + 1) % count)
-        }
-        let name = skin(self.st(), at).1;
-        let tw = p.text_width(&name, 17., true);
-        if tw < w - 104. {
-            p.text(&name, x + w / 2., y + 21., 17., true, WHITE, Align::Center)
+        if self.target.is_some() {
+            y = self.target_panel(p, x, y, w)
         } else {
-            p.text_in(&name, x + 52., y + 21., w - 104., 17., true, WHITE)
+            y = self.skin_picker(p, x, y, w, (px, px + pw))
         }
-        if let Some(i) = to {
-            self.keep_edit();
-            self.set().skin = skin(self.st(), i).0;
-            self.skin_query.clear();
-            self.show_skin();
-            self.save()
-        }
-        y += 52.;
-        let high = 48. + (count.div_ceil(2) as f32 * 44. - 6.).min(214.);
-        if let Some(id) = self.skin_list(p, x, y, w - 8., high, 2, &set.skin, false, (px, px + pw)) {
-            if id != set.skin {
-                self.keep_edit();
-                self.set().skin = id;
-                self.save()
-            }
-        }
-        y += high + 14.;
         // parts
         p.text(
             "Drag to move, scroll to resize, pull the dot to turn.",
@@ -839,9 +891,15 @@ impl Core {
         );
         y += 24.;
         let k = self.edit.as_ref().unwrap().run.lanes.len();
-        let mut l: Vec<(&str, &str)> = PARTS.iter().map(|p| (p.0, p.1)).collect();
+        let game = self.target.as_ref().map(|t| t.game);
+        let parts = self.parts();
+        let mut l: Vec<(&str, &str)> = parts.iter().map(|p| (p.0, p.1)).collect();
         if u.skinned {
-            l.extend(GROUPS)
+            l.extend(
+                GROUPS
+                    .iter()
+                    .filter(|g| game.map_or(true, |game| super::target::has_group(game, g.0))),
+            )
         }
         let sel = self.edit.as_ref().unwrap().selected.clone();
         if !l.iter().any(|x| x.0 == sel) {
@@ -850,7 +908,8 @@ impl Core {
         for (i, (id, name)) in l.iter().enumerate() {
             let (bx, by) = (x + (i % 2) as f32 * (half + 8.), y + (i / 2) as f32 * 42.);
             let on = *id == sel;
-            let eye = *id != "lanes";
+            // osu! always shows the score
+            let eye = *id != "lanes" && !(game == Some(crate::forge::To::Osu) && *id == "score");
             let bw = half - if eye { 40. } else { 0. };
             let hit = self.ui.click(bx, by, bw, 36.);
             p.round(
@@ -935,7 +994,7 @@ impl Core {
         y += l.len().div_ceil(2) as f32 * 42. + 12.;
         // the picked part
         let sel = self.edit.as_ref().unwrap().selected.clone();
-        let name = PARTS
+        let name = parts
             .iter()
             .find(|x| x.0 == sel)
             .map(|x| x.1)
@@ -945,21 +1004,34 @@ impl Core {
         y += 26.;
         p.text(name, x, y, 20., true, WHITE, Align::Left);
         y += 24.;
-        if sel == "lanes" {
-            if let Some(n) = self.ui.slider(
-                p,
-                51,
+        if sel == "lanes" && game == Some(crate::forge::To::Etterna) {
+            p.text(
+                "Etterna sets the lanes itself.",
                 x,
-                y,
-                w,
-                "Scroll speed",
-                &format!("{:.0}", set.speed),
-                set.speed,
-                (10., 45., 1.),
-            ) {
-                self.set().speed = n
+                y + 4.,
+                14.,
+                false,
+                SOFT,
+                Align::Left,
+            );
+            y += 30.
+        } else if sel == "lanes" {
+            if game.is_none() {
+                if let Some(n) = self.ui.slider(
+                    p,
+                    51,
+                    x,
+                    y,
+                    w,
+                    "Scroll speed",
+                    &format!("{:.0}", set.speed),
+                    set.speed,
+                    (10., 45., 1.),
+                ) {
+                    self.set().speed = n
+                }
+                y += 56.;
             }
-            y += 56.;
             if let Some(n) = self.ui.slider(
                 p,
                 52,
@@ -1063,20 +1135,15 @@ impl Core {
                 let (w, h) = self.edit.as_ref().unwrap().size;
                 shift_lanes(&mut self.set().look, 0.5, w, h)
             }
-            if self.ui.button(
-                p,
-                x + half + 8.,
-                y,
-                half,
-                42.,
-                if u.upscroll { "Scroll down" } else { "Scroll up" },
-                false,
-            ) {
+            // Quaver has its own setting for that
+            let turns = game != Some(crate::forge::To::Quaver);
+            let text = if u.upscroll { "Scroll down" } else { "Scroll up" };
+            if turns && self.ui.button(p, x + half + 8., y, half, 42., text, false) {
                 flip(&mut self.set().look)
             }
             y += 56.;
         } else if let Some(q) = part(&mut u.clone(), &sel) {
-            let r = PARTS.iter().find(|x| x.0 == sel).unwrap();
+            let (least, most) = self.sizes(&sel);
             if let Some(n) = self.ui.slider(
                 p,
                 55,
@@ -1086,26 +1153,29 @@ impl Core {
                 "Size",
                 &format!("{:.0}", q.size),
                 q.size as f64,
-                (r.2 as f64, r.3 as f64, 1.),
+                (least as f64, most as f64, 1.),
             ) {
                 part(&mut self.set().look, &sel).unwrap().size = n as f32
             }
             y += 56.;
-            if let Some(n) = self.ui.slider(
-                p,
-                58,
-                x,
-                y,
-                w,
-                "Rotation",
-                &format!("{:.0}°", q.turn),
-                q.turn as f64,
-                (-180., 180., 1.),
-            ) {
-                part(&mut self.set().look, &sel).unwrap().turn = if n.abs() < 3. { 0. } else { n as f32 }
+            let turns = self.can_turn(&sel);
+            if turns {
+                if let Some(n) = self.ui.slider(
+                    p,
+                    58,
+                    x,
+                    y,
+                    w,
+                    "Rotation",
+                    &format!("{:.0}°", q.turn),
+                    q.turn as f64,
+                    (-180., 180., 1.),
+                ) {
+                    part(&mut self.set().look, &sel).unwrap().turn = if n.abs() < 3. { 0. } else { n as f32 }
+                }
+                y += 58.;
             }
-            y += 58.;
-            if self.ui.button(p, x + half + 8., y, half, 42., "Straighten", false) {
+            if turns && self.ui.button(p, x + half + 8., y, half, 42., "Straighten", false) {
                 part(&mut self.set().look, &sel).unwrap().turn = 0.
             }
             if self.ui.button(p, x, y, half, 42., "Center it", false) {
@@ -1314,6 +1384,73 @@ impl Core {
         if let Some(e) = &mut self.edit {
             e.end = y - start + 16.
         }
+    }
+
+    /// The skin you use: one back, one on, or any from the list. Gives back where it ends.
+    fn skin_picker(&mut self, p: &mut Pen, x: f32, mut y: f32, w: f32, clear: (f32, f32)) -> f32 {
+        let set = self.cfg().clone();
+        let count = self.st().skins.len() + 1;
+        let at = self
+            .st()
+            .skins
+            .iter()
+            .position(|s| s.id == set.skin)
+            .map_or(0, |i| i + 1);
+        // the plain look comes first
+        let skin = |st: &Store, i: usize| match i.checked_sub(1) {
+            Some(i) => (st.skins[i].id.clone(), st.skins[i].name.clone()),
+            None => (String::new(), "Plain".to_string()),
+        };
+        p.text("Skin", x, y + 10., 15., false, SOFT, Align::Left);
+        p.text(
+            &format!("{} of {}", at + 1, count),
+            x + w,
+            y + 10.,
+            14.,
+            false,
+            SOFT,
+            Align::Right,
+        );
+        y += 24.;
+        let mut to = None;
+        if self.icon(p, x, y, 44., 42., Icon::Left, false, true) {
+            to = Some((at + count - 1) % count)
+        }
+        if count > 1 && !self.ui.off {
+            for (bx, i) in [(x, at + count - 1), (x + w - 44., at + 1)] {
+                if self.ui.over(bx, y, 44., 42.) {
+                    self.peek_at(&skin(self.st(), i % count).0, clear.0, clear.1)
+                }
+            }
+        }
+        if self.icon(p, x + w - 44., y, 44., 42., Icon::Right, false, true) {
+            to = Some((at + 1) % count)
+        }
+        let name = skin(self.st(), at).1;
+        let tw = p.text_width(&name, 17., true);
+        if tw < w - 104. {
+            p.text(&name, x + w / 2., y + 21., 17., true, WHITE, Align::Center)
+        } else {
+            p.text_in(&name, x + 52., y + 21., w - 104., 17., true, WHITE)
+        }
+        if let Some(i) = to {
+            self.keep_edit();
+            self.set().skin = skin(self.st(), i).0;
+            self.skin_query.clear();
+            self.show_skin();
+            self.save()
+        }
+        y += 52.;
+        let high = 48. + (count.div_ceil(2) as f32 * 44. - 6.).min(214.);
+        if let Some(id) = self.skin_list(p, x, y, w - 8., high, 2, &set.skin, false, clear) {
+            if id != set.skin {
+                self.keep_edit();
+                self.set().skin = id;
+                self.save()
+            }
+        }
+        y += high + 14.;
+        y
     }
 
     fn tiles(

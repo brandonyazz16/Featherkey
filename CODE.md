@@ -30,6 +30,8 @@ Featherkey is made for Windows. It also starts on Linux, but that is only used f
 | `src/forge.rs` | Builds skins, and exports them for osu! |
 | `src/flat.rs` | Takes a built skin apart, for the next two |
 | `src/to_quaver.rs`, `src/to_etterna.rs` | Export skins for Quaver and Etterna |
+| `src/target.rs` | Customize for a skin in another game |
+| `src/games.rs` | Finds the other games and puts skins into them |
 | `src/make.rs` | The skin builder's window, the skin list and the right-click menu |
 | `src/peek.rs` | The skin preview when you hover |
 | `src/art.rs` | Song backgrounds and banners |

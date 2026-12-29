@@ -1,12 +1,12 @@
-//! Compares what we read from skins with what the site reads from the same skins. FK_SKINS is a backup .zip,
-//! FK_SKIN_REF the site's answers.
+//! Compares what we read from skins with what was read from the same skins before. FK_SKINS is a backup .zip,
+//! FK_SKIN_REF the old answers.
 use featherkey::{
     skin::*,
     store::{Look, Store},
 };
 use serde_json::Value;
 #[test]
-fn same_as_the_site() {
+fn same_as_before() {
     let (Ok(z), Ok(r)) = (std::env::var("FK_SKINS"), std::env::var("FK_SKIN_REF")) else {
         return;
     };
@@ -58,7 +58,7 @@ fn same_as_the_site() {
                 };
                 if !same {
                     say(format!(
-                        "{id} {k}K {s}\n   site {}\n   app  {:?}",
+                        "{id} {k}K {s}\n   old {}\n   now  {:?}",
                         v.to_string().chars().take(200).collect::<String>(),
                         g
                     )
@@ -74,7 +74,7 @@ fn same_as_the_site() {
             }
             let a = sk.look(k).write();
             let b = &w["ui"];
-            // the site measured Quaver's skins on the wrong screen
+            // the old answers measured Quaver's skins on the wrong screen
             let sizes = sk.kind != Kind::Quaver;
             for q in ["lanes", "line", "up", "bg", "combo", "judge", "error", "score"] {
                 let close = |a: &Value, b: &Value| match (a.as_f64(), b.as_f64()) {
@@ -87,7 +87,7 @@ fn same_as_the_site() {
                     close(&a[q], &b[q])
                 };
                 if !same && sizes {
-                    say(format!("{id} {k}K look {q}: site {} app {}", b[q], a[q]))
+                    say(format!("{id} {k}K look {q}: old {} now {}", b[q], a[q]))
                 }
             }
             let (a, b) = (sk.setup(k), &w["setup"]);
@@ -107,13 +107,13 @@ fn same_as_the_site() {
             ] {
                 if let Some(x) = b[q].as_f64() {
                     if sizes && (x - v as f64).abs() > 1e-3 {
-                        say(format!("{id} {k}K {q}: site {x} app {v}"))
+                        say(format!("{id} {k}K {q}: old {x} now {v}"))
                     }
                 }
             }
             for (q, v) in [("under", a.keys_under_notes), ("tailFlip", a.flip)] {
                 if b[q].as_bool().map_or(false, |x| x != v) {
-                    say(format!("{id} {k}K {q}: app {v}"))
+                    say(format!("{id} {k}K {q}: now {v}"))
                 }
             }
             let t = std::time::Instant::now();
@@ -152,10 +152,10 @@ fn same_as_the_site() {
                             && (f(2) - q0.height as f64).abs() < 0.01
                             && (q0.blank || (0..4).all(|i| (b[i] - q0.bounds[i] as f64).abs() < 0.02))
                             && l[5].as_bool().unwrap_or(false) == (q0.clear && !q0.blank);
-                        (!ok).then(|| format!("{id} {k}K picture {name}: site {w} app {} {:?}", q.len(), q0))
+                        (!ok).then(|| format!("{id} {k}K picture {name}: old {w} now {} {:?}", q.len(), q0))
                     }
                     _ => Some(
-                        format!("{id} {k}K picture {name}: site {w} app {g:?}")
+                        format!("{id} {k}K picture {name}: old {w} now {g:?}")
                             .chars()
                             .take(300)
                             .collect(),

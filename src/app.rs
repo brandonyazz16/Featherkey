@@ -26,6 +26,8 @@ mod make;
 mod peek;
 #[path = "song.rs"]
 mod song;
+#[path = "target.rs"]
+mod target;
 pub use song::find_beat;
 use winit::{
     application::ApplicationHandler,
@@ -77,6 +79,8 @@ enum News {
     Skin(u64, Box<Ready>),
     Thumb(u64, String, Option<(skin::Image, [f32; 6])>),
     Mine(PathBuf),
+    View(u64, Result<(Box<Ready>, Look), String>),
+    Put(crate::forge::To, Option<PathBuf>, target::Put),
     Toast(String),
     Fast(u64, f64, Pcm),
     Peek(String, Look, Box<skin::Ready>),
@@ -198,6 +202,8 @@ struct Core {
     scroll_end: f32,
     wait_key: Option<(usize, usize)>,
     skin_for: Option<(String, usize)>,
+    target: Option<target::Target>,
+    viewed: Option<(u64, Result<(Box<Ready>, Look), String>)>,
     skin_job: u64,
     skin_wait: bool,
     fresh: Option<Box<Ready>>,
@@ -384,6 +390,8 @@ impl Core {
             scroll_end: 0.,
             wait_key: None,
             skin_for: None,
+            target: None,
+            viewed: None,
             skin_job: 0,
             skin_wait: false,
             fresh: None,
@@ -1078,7 +1086,11 @@ impl Core {
             return;
         }
         let st = self.st();
-        let k = st.songs[self.song].charts[st.settings.pick].keys;
+        let chart = st.songs[self.song].charts[st.settings.pick].keys;
+        let (k, game) = match &self.target {
+            Some(t) => (t.keys, Some(t.game)),
+            None => (chart, None),
+        };
         if self
             .skin_for
             .as_ref()
@@ -1099,9 +1111,13 @@ impl Core {
                 self.skin_wait = false
             }
             Some(s) => {
-                let base = s.look(k);
-                self.set().use_look(&format!("{id}:{k}"), base);
+                let base = crate::forge::first_look(self.st(), &s, k, game);
+                self.set().use_look(&crate::forge::look_key(&id, k, game), base);
                 let look = self.cfg().look.clone();
+                let speed = self.cfg().speed;
+                if let Some(e) = self.edit.as_mut().filter(|_| game.is_some()) {
+                    e.start_over(look.clone(), speed)
+                }
                 self.skin_wait = true;
                 let (tx, job) = (self.news.0.clone(), self.skin_job);
                 std::thread::spawn(move || {
@@ -1410,7 +1426,7 @@ impl Core {
         }
         match self.scene {
             Scene::Edit => {
-                if name == "KeyK" {
+                if name == "KeyK" && !self.skin_typing {
                     if !again {
                         self.hush()
                     }
@@ -1790,8 +1806,8 @@ impl Core {
         let (ix, iw) = (x + 28., w - 56.);
         p.text_in(&title, ix, y + 38., iw, 26., true, WHITE);
         p.text("New empty chart", ix, y + 80., 15., false, SOFT, Align::Left);
-        for (j, k) in [4usize, 5, 6].iter().enumerate() {
-            let q = (iw - 16.) / 3.;
+        for (j, k) in [4usize, 5, 6, 7].iter().enumerate() {
+            let q = (iw - 24.) / 4.;
             if self
                 .ui
                 .button(p, ix + j as f32 * (q + 8.), y + 94., q, 44., &format!("{k}K"), false)
@@ -1985,6 +2001,8 @@ impl Core {
                     }
                 }
                 News::Toast(m) => self.toast = Some((m, Instant::now())),
+                News::View(job, made) => self.viewed = Some((job, made)),
+                News::Put(game, home, put) => self.put_done(game, home, put),
                 News::Mine(p) => {
                     if self.store.is_some() {
                         self.my_picture(&p)
@@ -2153,6 +2171,7 @@ impl Core {
                 keys: set.keys.get(&r.lanes.len()).map(|x| x.as_slice()),
                 mini: false,
                 edit: false,
+                game: None,
                 boxes: None,
             },
             w,
@@ -3205,6 +3224,7 @@ impl Core {
                 keys: None,
                 mini: true,
                 edit: false,
+                game: None,
                 boxes: None,
             },
             vw,
@@ -4474,6 +4494,15 @@ impl Core {
                     let l: Vec<String> = self.ticked.iter().cloned().collect();
                     let l = if l.is_empty() { vec![self.cfg().skin.clone()] } else { l };
                     self.export_skins(l, game, Some(PathBuf::from(f)))
+                }
+                ("for", game) => {
+                    let game = match game {
+                        "osu" => crate::forge::To::Osu,
+                        "quaver" => crate::forge::To::Quaver,
+                        _ => crate::forge::To::Etterna,
+                    };
+                    let id = self.cfg().skin.clone();
+                    self.export_to(id, game)
                 }
                 ("filter", _) => self.popup = Popup::Filter,
                 ("more", _) => {

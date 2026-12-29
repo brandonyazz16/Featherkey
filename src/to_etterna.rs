@@ -13,14 +13,21 @@ const SHARP: f32 = 4.;
 /// How long a frame of osu! is shown.
 const FRAME: f32 = 1. / 60.;
 
-/// The lanes of Etterna's 4 and 6 key modes: the key count they come from, the lane there, and their names.
-const LANES: [(usize, usize, &str); 6] = [
+/// The lanes of Etterna's modes with 4, 6 and 7 keys: the key count they come from, the lane there, and their names.
+const LANES: [(usize, usize, &str); 13] = [
     (4, 0, "Left"),
     (4, 1, "Down"),
     (4, 2, "Up"),
     (4, 3, "Right"),
     (6, 1, "UpLeft"),
     (6, 4, "UpRight"),
+    (7, 0, "Key1"),
+    (7, 1, "Key2"),
+    (7, 2, "Key3"),
+    (7, 3, "Key4"),
+    (7, 4, "Key5"),
+    (7, 5, "Key6"),
+    (7, 6, "Key7"),
 ];
 
 /// Which frames of an animation to use, and how long all of it takes. It is at most 8 long, so the sheet stays small.
@@ -38,22 +45,26 @@ impl Frames {
     }
 }
 
+/// The name of a skin's folder. Etterna can't use one with a space in it.
+pub fn folder(name: &str) -> String {
+    crate::export::file_safe(name)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
 /// `colors` is the skin once more for each beat color after the first, or nothing if it has none.
 pub fn skin(skin: &Skin, colors: &[Skin]) -> Result<Files, String> {
     let mut files = Files::default();
-    // Etterna can't use a skin with a space in its folder's name
-    let name = crate::export::file_safe(&skin.name)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join("_");
+    let name = folder(&skin.name);
     let top = format!("NoteSkins/dance/{name}");
-    let pair = |s| [Flat::new(s, 4), Flat::new(s, 6)];
+    let sets = |s| [Flat::new(s, 4), Flat::new(s, 6), Flat::new(s, 7)];
     // the skin itself is the color for notes on the beat
-    let all: Vec<[Flat; 2]> = std::iter::once(skin).chain(colors).map(pair).collect();
-    let [four, _] = &all[0];
+    let all: Vec<[Flat; 3]> = std::iter::once(skin).chain(colors).map(sets).collect();
+    let four = &all[0][0];
     let mut seconds = [FRAME; 2];
     for (keys, lane, dir) in LANES {
-        let set = (keys == 6) as usize;
+        let set = [4, 6, 7].iter().position(|k| *k == keys).unwrap_or(0);
         let flat = &all[0][set];
         let scale = LANE / flat.whole;
         for (i, (slot, part)) in [("note", "Tap Note"), ("head", "Hold Head")].iter().enumerate() {
@@ -83,6 +94,13 @@ pub fn skin(skin: &Skin, colors: &[Skin]) -> Result<Files, String> {
             .replace("HOLDING", if holding { "false" } else { "true" }),
     );
     files.text(format!("{top}/metrics.ini"), &metrics(seconds, colors.len() + 1));
+    // Etterna looks for skins with 7 keys in another folder
+    let seven: Vec<_> = files
+        .0
+        .iter()
+        .map(|(path, bytes)| (path.replacen("/dance/", "/kb7/", 1), bytes.clone()))
+        .collect();
+    files.0.extend(seven);
     hit_names(four, &name, &mut files)?;
     Ok(files)
 }

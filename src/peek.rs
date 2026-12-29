@@ -223,6 +223,7 @@ impl Core {
                 keys: None,
                 mini: false,
                 edit: true,
+                game: None,
                 boxes: None,
             },
             iw / z,

@@ -353,7 +353,10 @@ impl Core {
                 p.round(bx, by + 52., ew, 44., 6., grey(32));
                 p.text(t, bx + ew / 2., by + 74., 16., false, grey(90), Align::Center)
             } else if self.ui.button(p, bx, by + 52., ew, 44., t, false) {
-                let l: Vec<String> = self.ticked.iter().cloned().collect();
+                let mut l: Vec<String> = self.ticked.iter().cloned().collect();
+                if n == 1 && *g != To::AsItWas {
+                    return self.export_to(l.remove(0), *g);
+                }
                 self.export_skins(l, *g, None)
             }
         }
@@ -376,7 +379,7 @@ impl Core {
             let Some(first) = l.first() else { return };
             let place = to.or_else(|| {
                 if many {
-                    ask_folder()
+                    ask_folder("Where should the skins go?")
                 } else {
                     ask_save(&format!("{}.{}", export::file_safe(&first.name), e(first)), e(first))
                 }
@@ -630,6 +633,7 @@ impl Core {
                     keys: None,
                     mini: false,
                     edit: true,
+                    game: None,
                     boxes: None,
                 },
                 vw / z,
@@ -1139,16 +1143,10 @@ impl Core {
                         self.customize()
                     }
                 }
-                6 | 7 | 8 | 10 => self.export_skins(
-                    vec![id],
-                    match k {
-                        6 => To::Osu,
-                        7 => To::Quaver,
-                        8 => To::Etterna,
-                        _ => To::AsItWas,
-                    },
-                    None,
-                ),
+                6 => self.export_to(id, To::Osu),
+                7 => self.export_to(id, To::Quaver),
+                8 => self.export_to(id, To::Etterna),
+                10 => self.export_skins(vec![id], To::AsItWas, None),
                 _ => {
                     self.ticked.remove(&id);
                     self.delete_skins(vec![id])
@@ -1175,12 +1173,10 @@ impl Core {
         }
     }
 }
-pub(super) fn ask_folder() -> Option<PathBuf> {
+pub(super) fn ask_folder(_title: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        return rfd::FileDialog::new()
-            .set_title("Where should the skins go?")
-            .pick_folder();
+        return rfd::FileDialog::new().set_title(_title).pick_folder();
     }
 
     #[allow(unreachable_code)]

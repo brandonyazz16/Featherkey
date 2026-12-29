@@ -1,3 +1,11 @@
+## 1.0.9
+7K. Play it, make charts for it, and use and export skins for it.
+Exporting a skin shows it the way osu!, Quaver or Etterna will. Move and resize things there, and it is remembered for each game.
+Skins can go straight into the game, or into a file like before.
+Long notes in skins exported for Quaver ended too early. Fixed. Export yours again to get them right.
+See-through long notes had a line where their end starts. Fixed.
+Typing a K in the skin search in Customize stopped the music. Fixed.
+
 ## 1.0.8
 The skin list is in Customize too.
 Skins exported for Quaver have 4, 5, 6 and 7 keys.

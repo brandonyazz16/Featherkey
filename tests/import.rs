@@ -1,8 +1,8 @@
-//! The pack, imported by us, against the same pack imported by the site (from its backup).
+//! The pack, imported by us, against the same pack imported before (from a backup).
 use featherkey::{chart, store::Store};
 use std::io::Read;
 #[test]
-fn songs_like_the_site() {
+fn songs_like_before() {
     let (Ok(pack), Ok(b)) = (std::env::var("FK_PACK"), std::env::var("FK_BACKUP")) else {
         return;
     };
@@ -63,7 +63,7 @@ fn songs_like_the_site() {
 }
 
 #[test]
-fn readers_like_the_site() {
+fn readers_like_before() {
     let Ok(d) = std::env::var("FK_CORPUS") else { return };
     let load =
         |n: &str| -> serde_json::Value { serde_json::from_slice(&std::fs::read(format!("{d}/{n}")).unwrap()).unwrap() };

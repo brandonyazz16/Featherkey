@@ -5,12 +5,11 @@ use crate::{
     skin::{Skin, Slot},
     store::Look,
 };
-use image::RgbaImage;
+use image::{imageops, RgbaImage};
 use std::fs;
 
-/// How high Quaver's screen is in the units of its skins, and how wide.
+/// How high Quaver's screen is in the units of its skins.
 const HIGH: f32 = 1080. / BIGGER;
-const WIDE: f32 = 1366.;
 /// What Quaver multiplies those units with before it draws.
 const BIGGER: f32 = 1920. / 1366.;
 /// Those units for each of osu!'s.
@@ -46,7 +45,7 @@ fn fewer(count: usize) -> (usize, usize) {
 }
 
 /// `colors` is the skin once more for each beat color after the first, or nothing if it has none.
-pub fn skin(skin: &Skin, colors: &[Skin], look: &Look) -> Result<Files, String> {
+pub fn skin(skin: &Skin, colors: &[Skin], looks: &[Look]) -> Result<Files, String> {
     let mut files = Files::default();
     let mut ini = format!(
         "[General]\nName = {}\nAuthor = Made in Featherkey\nVersion = 1.0\n",
@@ -54,13 +53,21 @@ pub fn skin(skin: &Skin, colors: &[Skin], look: &Look) -> Result<Files, String> 
     );
     let four = Flat::new(skin, 4);
     let mut shared = hit_names(&four, &mut files)?;
-    shared.push(format!("JudgementBurstPosY = {:.0}", (look.judge.y - 0.5) * HIGH));
-    shared.extend(numbers(&four, look, &mut files)?);
-    shared.extend(places(look));
+    shared.extend(health_bar(&looks[0], &mut files)?);
+    let fonts = [
+        numbers(&four, "combo", &[], &mut files)?,
+        numbers(&four, "score", &[(".", "decimal"), ("%", "percent")], &mut files)?,
+    ];
     sounds(&four, &mut files);
     for keys in [4, 5, 6, 7] {
         ini += &format!("\n[{keys}K]\n");
-        for line in lanes(skin, colors, keys, &mut files)?.iter().chain(&shared) {
+        let look = &looks[keys - 4];
+        let own = lanes(skin, colors, keys, &mut files)?;
+        for line in own
+            .iter()
+            .chain(&shared)
+            .chain(&places(look, &fonts, looks[0].health.size))
+        {
             ini += line;
             ini += "\n"
         }
@@ -69,36 +76,9 @@ pub fn skin(skin: &Skin, colors: &[Skin], look: &Look) -> Result<Files, String> 
     Ok(files)
 }
 
-/// A lane of the new skin: which key count it comes from, and which lane that is there.
-struct Lane {
-    from: usize,
-    lane: usize,
-    /// How much bigger it gets.
-    scale: f32,
-}
-
-/// Everything that belongs to one key count. osu! skins here have 4, 5 and 6 keys, so 7 keys are the 6 with the
-/// middle one of the 5 between them.
+/// Everything that belongs to one key count.
 fn lanes(skin: &Skin, colors: &[Skin], keys: usize, files: &mut Files) -> Result<Vec<String>, String> {
-    let sources: Vec<usize> = if keys == 7 { vec![6, 5] } else { vec![keys] };
-    let flats: Vec<Flat> = sources.iter().map(|&k| Flat::new(skin, k)).collect();
-    let main = &flats[0];
-    let same = |lane| Lane {
-        from: 0,
-        lane,
-        scale: 1.,
-    };
-    let mut lanes: Vec<Lane> = (0..main.keys).map(same).collect();
-    if keys == 7 {
-        lanes.insert(
-            3,
-            Lane {
-                from: 1,
-                lane: 2,
-                scale: main.column / flats[1].column,
-            },
-        )
-    }
+    let main = Flat::new(skin, keys);
     let column = lines(main.column).max(1.);
     let yes = |on: bool| if on { "True" } else { "False" };
     let mut ini = vec![
@@ -121,13 +101,10 @@ fn lanes(skin: &Skin, colors: &[Skin], keys: usize, files: &mut Files) -> Result
     let place = |name: String| format!("{keys}k/{name}.png");
 
     // notes and the heads of holds, in every beat color
-    let colored: Vec<Vec<Flat>> = colors
-        .iter()
-        .map(|c| sources.iter().map(|&k| Flat::new(c, k)).collect())
-        .collect();
-    for (i, lane) in lanes.iter().enumerate() {
+    let colored: Vec<Flat> = colors.iter().map(|c| Flat::new(c, keys)).collect();
+    for lane in 0..keys {
         for (slot, name) in [("note", "note-hitobject"), ("head", "note-holdhitobject")] {
-            let draw = |flat: &Flat| match flat.first(&format!("{slot}{}", lane.lane)) {
+            let draw = |flat: &Flat| match flat.first(&format!("{slot}{}", lane)) {
                 Some(cut) => {
                     let high = flat.high(&cut);
                     Board::new(flat.column, high, SHARP)
@@ -136,11 +113,11 @@ fn lanes(skin: &Skin, colors: &[Skin], keys: usize, files: &mut Files) -> Result
                 }
                 None => nothing(),
             };
-            let name = format!("HitObjects/{name}-{}", i + 1);
-            files.picture(place(name.clone()), &draw(&flats[lane.from]))?;
+            let name = format!("HitObjects/{name}-{}", lane + 1);
+            files.picture(place(name.clone()), &draw(&main))?;
             if !colored.is_empty() {
                 for (snap, row) in SNAPS {
-                    files.picture(place(format!("{name}-{snap}")), &draw(&colored[row][lane.from]))?
+                    files.picture(place(format!("{name}-{snap}")), &draw(&colored[row]))?
                 }
             }
         }
@@ -148,42 +125,46 @@ fn lanes(skin: &Skin, colors: &[Skin], keys: usize, files: &mut Files) -> Result
 
     // holds: Quaver ends the body in the middle of the end's picture, osu! in the middle of the head
     let mut ends = false;
-    for (i, lane) in lanes.iter().enumerate() {
-        let flat = &flats[lane.from];
-        let mut end = match flat.end(lane.lane) {
+    for lane in 0..keys {
+        let mut end = match main.end(lane) {
             Some((picture, high)) => {
                 ends = true;
                 let empty = rows(&picture).map_or(0., |x| x.0) * high;
-                let whole = (high - empty + 0.5).max(flat.note_height);
+                let whole = (high - empty + 0.5).max(main.note_height);
                 // twice as sharp, so the edge where the body starts stays thinner than a pixel on the screen
-                Board::new(flat.column, whole, SHARP * 2.)
-                    .put(&picture, 0., whole - high, flat.column, high)
+                Board::new(main.column, whole, SHARP * 2.)
+                    .put(&picture, 0., whole - high, main.column, high)
                     .picture
             }
             None => nothing(),
         };
         let seam = end.height() / 2;
-        let bodies = flat.bodies(lane.lane);
+        let bodies = main.bodies(lane);
         let step = bodies.len().div_ceil(16).max(2); // Quaver shows 30 a second, osu! 60
         let sharp = if bodies.len() > 1 { SHARP / 2. } else { SHARP };
         let frames: Vec<RgbaImage> = bodies
             .iter()
             .step_by(step)
             .map(|body| {
-                let mut body = Board::new(flat.column, flat.column, sharp)
-                    .put(body, 0., 0., flat.column, flat.column)
+                let mut body = Board::new(main.column, main.column, sharp)
+                    .put(body, 0., 0., main.column, main.column)
                     .picture;
                 join(&mut body, &mut end, seam);
                 body
             })
             .collect();
-        let name = format!("HitObjects/note-holdbody-{}", i + 1);
+        // with see-through lanes there is no color to hide the body with, so the end stays as it is
+        if let Some(body) = frames.first().filter(|_| ends && main.set.back_alpha > 0.99) {
+            let half = (main.note_height / 2. * SHARP * 2.).round() as u32;
+            end = tucked(&end, body, seam, half, main.look.lane_color)
+        }
+        let name = format!("HitObjects/note-holdbody-{}", lane + 1);
         match frames.len() {
             0 => files.picture(place(name), &nothing())?,
             1 => files.picture(place(name), &frames[0])?,
             n => files.picture(place(format!("{name}@1x{n}")), &sheet(&[frames]))?,
         }
-        files.picture(place(format!("HitObjects/note-holdend-{}", i + 1)), &end)?
+        files.picture(place(format!("HitObjects/note-holdend-{}", lane + 1)), &end)?
     }
     ini.push(format!("DrawLongNoteEnd = {}", yes(ends)));
 
@@ -192,19 +173,18 @@ fn lanes(skin: &Skin, colors: &[Skin], keys: usize, files: &mut Files) -> Result
         .receptors()
         .unwrap_or((main.hit_line - main.note_height, main.hit_line));
     let bottom = bottom.max(top + 1.);
-    for (i, lane) in lanes.iter().enumerate() {
-        let flat = &flats[lane.from];
+    for lane in 0..keys {
         for (slot, name) in [("key", "up"), ("keyd", "down")] {
-            let picture = match flat.receptor(&format!("{slot}{}", lane.lane)) {
+            let picture = match main.receptor(&format!("{slot}{}", lane)) {
                 Some((picture, y, high)) => {
-                    let y = main.hit_line + (y - flat.hit_line) * lane.scale - top;
+                    let y = y - top;
                     Board::new(main.column, bottom - top, SHARP)
-                        .put(&picture, 0., y, main.column, high * lane.scale)
+                        .put(&picture, 0., y, main.column, high)
                         .picture
                 }
                 None => nothing(),
             };
-            files.picture(place(format!("Receptors/receptor-{name}-{}", i + 1)), &picture)?
+            files.picture(place(format!("Receptors/receptor-{name}-{}", lane + 1)), &picture)?
         }
     }
     let pixels = |units: f32| (units * SHARP).round().max(1.);
@@ -259,9 +239,15 @@ fn lanes(skin: &Skin, colors: &[Skin], keys: usize, files: &mut Files) -> Result
         "ColumnLightingOffsetY = {}",
         (lines(main.hit_line - main.set.light_line) - hit_offset).round()
     ));
-    for (i, lane) in lanes.iter().enumerate() {
-        let color = flats[lane.from].set.tint[lane.lane].map(|v| (v * 255.).round());
-        ini.push(format!("ColumnColor{} = {},{},{}", i + 1, color[0], color[1], color[2]))
+    for lane in 0..keys {
+        let color = main.set.tint[lane].map(|v| (v * 255.).round());
+        ini.push(format!(
+            "ColumnColor{} = {},{},{}",
+            lane + 1,
+            color[0],
+            color[1],
+            color[2]
+        ))
     }
 
     // flashes: osu! puts their middle on the hit line, Quaver on the middle of the receptor
@@ -299,6 +285,26 @@ fn lanes(skin: &Skin, colors: &[Skin], keys: usize, files: &mut Files) -> Result
         ini.push(format!("{key}Fps = {fps}"))
     }
     Ok(ini)
+}
+
+/// The end of a hold in a picture half as high as a note, solid, with the color of the lane around it.
+///
+/// Quaver stops drawing a hold once its body is only half as long as the end's picture is high. In a lower picture the
+/// end is behind the note by then, instead of vanishing above it. But the body also runs up to the middle of that
+/// picture, so it has to cover the body's corners.
+fn tucked(end: &RgbaImage, body: &RgbaImage, seam: u32, half: u32, lane: [u8; 3]) -> RgbaImage {
+    let top = rows(end).map_or(0, |x| (x.0 * end.height() as f32).round() as u32);
+    let above = seam.saturating_sub(top); // how much of the end is over the body
+    let high = half.max(above).max(1);
+    let mut picture = RgbaImage::from_pixel(end.width(), high, image::Rgba([lane[0], lane[1], lane[2], 255]));
+    let body = imageops::resize(body, end.width(), end.width(), imageops::FilterType::Triangle);
+    let mut y = above;
+    while y < high {
+        imageops::overlay(&mut picture, &body, 0, y as i64);
+        y += body.height().max(1)
+    }
+    imageops::overlay(&mut picture, end, 0, -(top as i64));
+    picture
 }
 
 /// Quaver makes all of them the same height, so they get as much air as the highest one needs.
@@ -375,106 +381,184 @@ fn hit_names(flat: &Flat, files: &mut Files) -> Result<Vec<String>, String> {
     ])
 }
 
-/// osu! lets numbers overlap, Quaver doesn't, so what overlaps is cut off.
-fn numbers(flat: &Flat, look: &Look, files: &mut Files) -> Result<Vec<String>, String> {
-    let mut ini = vec![];
-    for (font, overlap, keys, place, signs) in [
-        (
-            "combo",
-            flat.set.number_overlap[0],
-            &["Combo"][..],
-            &look.combo,
-            &[][..],
-        ),
-        (
-            "score",
-            flat.set.number_overlap[1],
-            // Quaver writes all of these with the same pictures
-            &["Accuracy", "Score", "Rating", "Kps"][..],
-            &look.score,
-            &[(".", "decimal"), ("%", "percent")][..],
-        ),
-    ] {
-        let mut names: Vec<(String, String)> = (0..10).map(|i| (i.to_string(), i.to_string())).collect();
-        names.extend(signs.iter().map(|x| (x.0.to_string(), x.1.to_string())));
-        let all: Vec<(String, Cut)> = names
-            .into_iter()
-            .filter_map(|(sign, name)| flat.first(&format!("{font}{sign}")).map(|cut| (name, cut)))
-            .collect();
-        if all.is_empty() {
-            continue;
-        }
-        let sharp = all
-            .iter()
-            .map(|(_, cut)| cut.0.width() as f32 / cut.1)
-            .fold(1f32, f32::max)
-            .min(4.);
-        // empty pictures don't count, and neither does a lot of empty space above or below
-        let seen: Vec<&Cut> = all.iter().map(|x| &x.1).filter(|cut| rows(&cut.0).is_some()).collect();
-        let tall = seen.iter().map(|cut| cut.2).fold(1f32, f32::max);
-        let part = |cut: &Cut| {
-            let part = rows(&cut.0).unwrap_or((0., 1.));
-            let air = (tall - cut.2) / 2.;
-            (air + part.0 * cut.2, air + part.1 * cut.2)
-        };
-        let top = seen.iter().map(|cut| part(cut).0).fold(tall, f32::min);
-        let bottom = seen.iter().map(|cut| part(cut).1).fold(0., f32::max);
-        let (top, high) = if bottom > top && bottom - top < tall / 2. {
-            let air = (bottom - top) * 0.1;
-            (top - air, bottom - top + 2. * air)
-        } else {
-            (0., tall)
-        };
-        // the empty space every number has on its left
-        let air = all
-            .iter()
-            .filter_map(|(_, (picture, w, _))| {
-                (0..picture.width())
-                    .find(|&x| (0..picture.height()).any(|y| picture.get_pixel(x, y)[3] > 4))
-                    .map(|x| x as f32 / picture.width() as f32 * w)
-            })
-            .fold(f32::MAX, f32::min);
-        let left = if overlap < 0. {
-            overlap / 2.
-        } else if air < f32::MAX {
-            air.min(overlap)
-        } else {
-            0.
-        };
-        for (name, (picture, w, h)) in &all {
-            let board = if rows(picture).is_none() {
-                Board::new(1. / sharp, high, sharp)
-            } else {
-                Board::new((w - overlap).max(1.), high, sharp).put(picture, -left, (tall - h) / 2. - top, *w, *h)
-            };
-            files.picture(format!("Numbers/{font}-{name}.png"), &board.picture)?
-        }
-        // as big as they are here, where the size is for a window 700 lines high
-        let scale = if place.on {
-            (100. * place.size / 0.65 / BIGGER / (high * sharp)).round()
-        } else {
-            0.
-        };
-        ini.extend(keys.iter().map(|key| format!("{key}DisplayScale = {scale}")))
+/// The pictures of numbers, in pixels: how high they are and how wide each one is.
+struct Font {
+    high: f32,
+    wide: Vec<(char, f32)>,
+}
+
+impl Font {
+    /// Quaver's percentage for a size here.
+    fn scale(&self, size: f32) -> f32 {
+        (100. * size * REAL / BIGGER / self.high).round()
     }
-    Ok(ini)
+
+    /// How wide a text is on Quaver's screen.
+    fn width(&self, text: &str, size: f32) -> f32 {
+        let one = |c| self.wide.iter().find(|x| x.0 == c).map_or(0., |x| x.1);
+        text.chars().map(one).sum::<f32>() * size * REAL / self.high
+    }
+}
+
+/// Lines on Quaver's screen of 1080 for each one a size here is measured in.
+const REAL: f32 = 1080. / crate::forge::HUD_LINES;
+
+/// osu! lets numbers overlap, Quaver doesn't, so what overlaps is cut off. A skin without numbers gets Quaver's.
+fn numbers(flat: &Flat, font: &str, signs: &[(&str, &str)], files: &mut Files) -> Result<Font, String> {
+    let overlap = flat.set.number_overlap[(font == "score") as usize];
+    let mut names: Vec<(String, String)> = (0..10).map(|i| (i.to_string(), i.to_string())).collect();
+    names.extend(signs.iter().map(|x| (x.0.to_string(), x.1.to_string())));
+    let all: Vec<(String, String, Cut)> = names
+        .into_iter()
+        .filter_map(|(sign, name)| Some((sign.clone(), name, flat.first(&format!("{font}{sign}"))?)))
+        .collect();
+    if all.is_empty() {
+        let (high, digit) = if font == "combo" { (86., 64.) } else { (132., 100.) };
+        let mut wide: Vec<(char, f32)> = ('0'..='9').map(|c| (c, digit)).collect();
+        wide.extend([('.', 46.), ('%', 142.)]);
+        return Ok(Font { high, wide });
+    }
+    let sharp = all
+        .iter()
+        .map(|(_, _, cut)| cut.0.width() as f32 / cut.1)
+        .fold(1f32, f32::max)
+        .min(4.);
+    let cuts: Vec<Cut> = all.iter().map(|x| x.2.clone()).collect();
+    let (top, high, tall) = crate::forge::numbers_in(&cuts);
+    // the empty space every number has on its left
+    let air = all
+        .iter()
+        .filter_map(|(_, _, (picture, w, _))| {
+            (0..picture.width())
+                .find(|&x| (0..picture.height()).any(|y| picture.get_pixel(x, y)[3] > 4))
+                .map(|x| x as f32 / picture.width() as f32 * w)
+        })
+        .fold(f32::MAX, f32::min);
+    let left = if overlap < 0. {
+        overlap / 2.
+    } else if air < f32::MAX {
+        air.min(overlap)
+    } else {
+        0.
+    };
+    let mut wide = vec![];
+    for (sign, name, (picture, w, h)) in &all {
+        let board = if rows(picture).is_none() {
+            Board::new(1. / sharp, high, sharp)
+        } else {
+            Board::new((w - overlap).max(1.), high, sharp).put(picture, -left, (tall - h) / 2. - top, *w, *h)
+        };
+        wide.push((sign.chars().next().unwrap_or(' '), board.picture.width() as f32));
+        files.picture(format!("Numbers/{font}-{name}.png"), &board.picture)?
+    }
+    Ok(Font {
+        high: high * sharp,
+        wide,
+    })
 }
 
 /// Where everything around the lanes goes. What you turned off here, or what isn't there here, is off in Quaver too.
-fn places(look: &Look) -> Vec<String> {
-    let on = |on: bool, size: i32| if on { size } else { 0 };
-    vec![
-        format!("ColumnAlignment = {:.0}", (look.x - 0.5) * WIDE),
-        format!("ComboPosX = {:.0}", (look.combo.x - look.x) * WIDE),
-        format!("ComboPosY = {:.0}", (look.combo.y - 0.5) * HIGH),
-        format!("HitErrorPosX = {:.0}", (look.error.x - look.x) * WIDE),
-        format!("HitErrorPosY = {:.0}", (look.error.y - 0.5) * HIGH),
-        format!("HitErrorHeight = {}", on(look.error.on, 10)),
-        format!("HitErrorChevronSize = {}", on(look.error.on, 8)),
-        format!("HealthBarScale = {}", on(look.health.on, 100)),
-        format!("JudgementCounterAlpha = {}", on(look.counts.on, 1)),
+fn places(look: &Look, fonts: &[Font; 2], bar: f32) -> Vec<String> {
+    let [combo, score] = fonts;
+    let on = |on: bool, size: f32| if on { size } else { 0. };
+    let units = |pixels: f32| (pixels / BIGGER).round();
+    let x_from_lanes = |x: f32| units((x - look.x) * 1920.);
+    let y_from_middle = |y: f32| units((y - 0.5) * 1080.);
+    let mut ini = vec![
+        format!("ColumnAlignment = {}", units((look.x - 0.5) * 1920.)),
+        format!("JudgementBurstPosY = {}", y_from_middle(look.judge.y)),
+        format!("ComboPosX = {}", x_from_lanes(look.combo.x)),
+        format!("ComboPosY = {}", y_from_middle(look.combo.y)),
+        format!(
+            "ComboDisplayScale = {}",
+            on(look.combo.on, combo.scale(look.combo.size))
+        ),
+        format!("HitErrorPosX = {}", x_from_lanes(look.error.x)),
+        format!("HitErrorPosY = {}", y_from_middle(look.error.y)),
+        format!("HitErrorHeight = {}", on(look.error.on, 10.)),
+        format!("HitErrorChevronSize = {}", on(look.error.on, 8.)),
+        // it reaches 164 ms to both sides
+        format!(
+            "HitErrorWidthScale = {:.2}",
+            look.error.size * REAL / (2. * 164.) / BIGGER
+        ),
         "HitBubblesScale = 0".into(),
-    ]
+    ];
+    // the health bar's picture is as wide as the one for 4 keys
+    let (w, h) = (look.health.size * REAL, BAR * REAL * look.health.size / bar);
+    ini.push(format!(
+        "HealthBarScale = {}",
+        on(look.health.on, (50. * look.health.size / bar).round())
+    ));
+    ini.push(format!(
+        "HealthBarPosOffsetX = {}",
+        units(look.health.x * 1920. - w / 2.)
+    ));
+    ini.push(format!(
+        "HealthBarPosOffsetY = {}",
+        units(look.health.y * 1080. - h / 2.)
+    ));
+    // six boxes with 5 pixels between them, hanging from the right edge
+    let block = 8.6 * look.counts.size * REAL;
+    let side = ((block - 25.) / 6.).max(10.);
+    ini.push(format!("JudgementCounterSize = {}", units(side)));
+    ini.push(format!("JudgementCounterAlpha = {}", on(look.counts.on, 1.)));
+    ini.push(format!(
+        "JudgementCounterPosX = {}",
+        units(look.counts.x * 1920. + side / 2. - 1920.)
+    ));
+    ini.push(format!(
+        "JudgementCounterPosY = {}",
+        units((look.counts.y - 0.5) * 1080. + side / 2. - 12.5)
+    ));
+    // Quaver hangs these from the corners, and two of them 40 pixels lower
+    let extra = |id: &str| look.extras.get(id);
+    for (key, place, text, right, lower) in [
+        ("Accuracy", Some(&look.score), "98.76%", true, 0.),
+        ("Kps", extra("kps"), "12", true, 40.),
+        ("Score", extra("points"), "0987654", false, 0.),
+        ("Rating", extra("rating"), "25.42", false, 40.),
+    ] {
+        let Some(place) = place else { continue };
+        let (w, h) = (score.width(text, place.size), place.size * REAL);
+        let x = if right {
+            place.x * 1920. + w / 2. - 1920.
+        } else {
+            place.x * 1920. - w / 2.
+        };
+        ini.push(format!("{key}DisplayPosX = {}", units(x)));
+        ini.push(format!(
+            "{key}DisplayPosY = {}",
+            units(place.y * 1080. - h / 2. - lower)
+        ));
+        ini.push(format!("{key}DisplayScale = {}", on(place.on, score.scale(place.size))))
+    }
+    if let Some(time) = extra("time") {
+        // its pictures are 33 high
+        let scale = 100. * time.size * REAL / BIGGER / 33.;
+        ini.push(format!("SongTimeProgressScale = {}", on(time.on, scale.round())))
+    }
+    ini
+}
+
+/// How high the health bar is, in the lines sizes here are measured in.
+const BAR: f32 = 12.;
+
+/// Our own plain bar instead of Quaver's, so it can go where you put it.
+fn health_bar(look: &Look, files: &mut Files) -> Result<Vec<String>, String> {
+    // drawn at half its size, and Quaver makes everything bigger
+    let pixels = |lines: f32| ((lines * REAL / BIGGER * 2.).round() as u32).max(1);
+    let (w, h) = (pixels(look.health.size), pixels(BAR));
+    let edge = pixels(2.);
+    let inside = |x: u32, y: u32| x >= edge && y >= edge && x + edge < w && y + edge < h;
+    let grey = |v: u8, a: u8| image::Rgba([v, v, v, a]);
+    let back = RgbaImage::from_fn(w, h, |x, y| if inside(x, y) { grey(58, 255) } else { grey(0, 255) });
+    let front = RgbaImage::from_fn(w, h, |x, y| if inside(x, y) { grey(255, 255) } else { grey(0, 0) });
+    files.picture("Health/health-background.png".into(), &back)?;
+    files.picture("Health/health-foreground.png".into(), &front)?;
+    Ok(["HealthBarType = Horizontal", "HealthBarKeysAlignment = TopLeft"]
+        .map(String::from)
+        .to_vec())
 }
 
 /// Quaver only plays .wav files.

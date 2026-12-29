@@ -1,0 +1,337 @@
+//! Export with a preview: Customize shows a skin the way another game does, and what you change there is only for that
+//! game. It is remembered, so the next export starts where you left off.
+use super::{make::ask_folder, *};
+use crate::{
+    forge::{self, Source, To},
+    games,
+};
+
+/// The game Customize is showing right now.
+pub(super) struct Target {
+    pub game: To,
+    pub keys: usize,
+    /// The skin you use yourself, to go back to.
+    own: String,
+    /// The exported skin opened again, and what it was made of.
+    view: Option<View>,
+    /// What `view` shows or will show, and since when it hasn't changed.
+    wanted: Option<(Look, usize)>,
+    asked: Option<(Look, usize)>,
+    since: Instant,
+    job: u64,
+    busy: bool,
+    replace: Option<Instant>,
+    saving: bool,
+}
+
+struct View {
+    ready: Box<Ready>,
+    pictures: u32,
+    look: Look,
+    of: (Look, usize),
+}
+
+/// How putting a skin into a game went.
+pub(super) enum Put {
+    Done,
+    Exists,
+    NoGame,
+    Failed(String),
+}
+
+/// The parts a game shows that a skin can change: their names, and the sizes they can have.
+pub(super) fn parts(game: To) -> Vec<(&'static str, &'static str, f32, f32)> {
+    let mut l = vec![("lanes", "Lanes and notes", 20., 160.)];
+    match game {
+        To::Quaver => l.extend([
+            ("combo", "Combo", 16., 120.),
+            ("judge", "Hit name", 12., 80.),
+            ("error", "Timing bar", 80., 600.),
+            ("score", "Accuracy", 14., 90.),
+            ("points", "Score", 8., 90.),
+            ("rating", "Rating", 8., 90.),
+            ("kps", "Keys per second", 8., 90.),
+            ("time", "Song time", 8., 90.),
+            ("health", "Health bar", 80., 600.),
+            ("counts", "Hit counts", 12., 36.),
+        ]),
+        To::Osu => l.extend([
+            ("combo", "Combo", 16., 120.),
+            ("judge", "Hit name", 12., 80.),
+            ("score", "Score", 14., 90.),
+        ]),
+        _ => l.push(("judge", "Hit name", 12., 80.)),
+    }
+    l
+}
+
+/// Can a game take this group of a skin's pictures?
+pub(super) fn has_group(game: To, id: &str) -> bool {
+    match game {
+        To::Quaver => id != "bottom",
+        To::Etterna => matches!(id, "notes" | "heads" | "bodies" | "tails" | "keys" | "flash"),
+        _ => true,
+    }
+}
+
+/// Some things always sit in the same place in a game, however you drag them.
+fn pin(look: &mut Look, game: To) {
+    look.judge.x = look.x;
+    match game {
+        To::Quaver => {}
+        To::Osu => {
+            look.combo.x = look.x;
+            (look.score.x, look.score.y) = (0.93, 0.04)
+        }
+        _ => {
+            (look.lane, look.x, look.line, look.upscroll) = (64., 0.5, 20., false);
+            (look.judge.x, look.judge.y) = (0.5, 0.45)
+        }
+    }
+    if let Some(time) = look.extras.get_mut("time") {
+        (time.x, time.y) = (0.5, 0.97)
+    }
+}
+
+impl Core {
+    /// Opens Customize for a skin in another game.
+    pub(super) fn export_to(&mut self, id: String, game: To) {
+        let own = self.cfg().skin.clone();
+        let st = self.st();
+        let keys = st.songs[self.song].charts[st.settings.pick].keys;
+        self.save();
+        self.customize();
+        if self.edit.is_none() {
+            return;
+        }
+        self.set().skin = id;
+        self.target = Some(Target {
+            game,
+            keys,
+            own,
+            view: None,
+            wanted: None,
+            asked: None,
+            since: Instant::now(),
+            job: 0,
+            busy: false,
+            replace: None,
+            saving: false,
+        });
+        self.skin_for = None
+    }
+
+    /// Back to your own skin and look.
+    pub(super) fn leave_target(&mut self) {
+        self.drop_view();
+        if let Some(t) = self.target.take() {
+            self.set().skin = t.own;
+            self.skin_for = None
+        }
+    }
+
+    fn drop_view(&mut self) {
+        let Some(t) = &mut self.target else { return };
+        if let Some(v) = t.view.take() {
+            self.old_thumbs.extend(v.ready.first..v.ready.first + v.pictures)
+        }
+    }
+
+    fn aim(&mut self, game: To, keys: usize) {
+        self.keep_edit();
+        self.drop_view();
+        let t = self.target.as_mut().unwrap();
+        let new_keys = t.keys != keys;
+        (t.game, t.keys) = (game, keys);
+        (t.wanted, t.asked, t.replace) = (None, None, None);
+        self.skin_for = None;
+        if new_keys {
+            self.edit_run(keys)
+        }
+    }
+
+    /// The exported skin, once it shows what you see in the panel.
+    pub(super) fn target_view(&self) -> Option<(&Ready, Look)> {
+        let v = self.target.as_ref()?.view.as_ref()?;
+        let now = &self.cfg().look;
+        if v.of.0 != *now || v.ready.key_count != self.edit.as_ref()?.run.lanes.len() {
+            return None;
+        }
+        let look = Look {
+            lane: v.look.lane,
+            line: v.look.line,
+            groups: Default::default(),
+            slots: Default::default(),
+            ..now.clone()
+        };
+        Some((&v.ready, look))
+    }
+
+    /// Makes the skin again a moment after the last change, beside the game.
+    pub(super) fn target_tick(&mut self, p: &mut Pen, still: bool) {
+        let Some(game) = self.target.as_ref().map(|t| t.game) else {
+            return;
+        };
+        if let Some((job, made)) = self.viewed.take() {
+            let t = self.target.as_mut().unwrap();
+            t.busy = false;
+            match made {
+                Ok((mut ready, look)) if job == t.job => {
+                    let images = std::mem::take(&mut ready.images);
+                    let pictures = images.len() as u32;
+                    ready.settle(p.add_pictures(images));
+                    let of = t.asked.clone().unwrap();
+                    self.drop_view();
+                    self.target.as_mut().unwrap().view = Some(View {
+                        ready,
+                        pictures,
+                        look,
+                        of,
+                    })
+                }
+                Err(e) if job == t.job => self.toast = Some((e, Instant::now())),
+                _ => {}
+            }
+        }
+        if self.skin_for.is_none() {
+            return; // its look isn't loaded yet
+        }
+        let mut look = self.cfg().look.clone();
+        pin(&mut look, game);
+        if look != self.cfg().look {
+            self.set().look = look.clone()
+        }
+        let id = self.cfg().skin.clone();
+        let Some(skin) = self.st().skins.iter().find(|s| s.id == id).cloned() else {
+            return;
+        };
+        let t = self.target.as_mut().unwrap();
+        let now = (look, t.keys);
+        if t.wanted.as_ref() != Some(&now) {
+            t.wanted = Some(now);
+            t.since = Instant::now();
+            return;
+        }
+        if t.busy || !still || t.asked == t.wanted || t.since.elapsed() < Duration::from_millis(250) {
+            return;
+        }
+        t.busy = true;
+        t.job += 1;
+        t.asked = t.wanted.clone();
+        let (job, keys) = (t.job, t.keys);
+        let source = Source::for_game(self.st(), &skin, Some(game));
+        let (dir, line_up) = (self.st().dir.join("making").join("view"), self.cfg().line_up);
+        let tx = self.news.0.clone();
+        std::thread::spawn(move || {
+            let made = forge::made_for(&source, game, &dir.join("parts"), line_up)
+                .and_then(|files| forge::open_files(&dir.join("skin"), game, &files))
+                .map(|skin| {
+                    let look = skin.look(keys);
+                    (Box::new(skin::prepare(&skin, keys, &look)), look)
+                });
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = tx.send(News::View(job, made));
+        });
+    }
+
+    /// The top of the panel: which game, which key count, and the two ways to save. Gives back where it ends.
+    pub(super) fn target_panel(&mut self, p: &mut Pen, x: f32, mut y: f32, w: f32) -> f32 {
+        let t = self.target.as_ref().unwrap();
+        let (game, keys, saving) = (t.game, t.keys, t.saving);
+        let sure = t.replace.map_or(false, |at| at.elapsed() < Duration::from_secs(8));
+        let name = self.my_skin().map_or(String::new(), |s| s.name.clone());
+        p.text_in(&name, x, y + 10., w, 17., true, WHITE);
+        y += 30.;
+        let all = [To::Osu, To::Quaver, To::Etterna];
+        let at = all.iter().position(|g| *g == game).unwrap_or(0);
+        if let Some(i) = self.ui.pick(p, x, y, w, &all.map(games::name), at) {
+            if all[i] != game {
+                self.aim(all[i], keys)
+            }
+        }
+        y += 48.;
+        let counts: &[&str] = &["4K", "5K", "6K", "7K"];
+        if let Some(i) = self.ui.pick(p, x, y, w, counts, keys - 4) {
+            if i + 4 != keys {
+                self.aim(game, i + 4)
+            }
+        }
+        y += 56.;
+        let text = if saving {
+            "Saving".to_string()
+        } else if sure {
+            "Replace the old one?".to_string()
+        } else {
+            format!("Put it in {}", games::name(game))
+        };
+        if self.ui.button(p, x, y, w, 46., &text, true) && !saving {
+            self.put_in_game(sure)
+        }
+        y += 54.;
+        if self.ui.button(p, x, y, w, 42., "Save it as a file", false) {
+            self.keep_edit();
+            let id = self.cfg().skin.clone();
+            self.export_skins(vec![id], game, None)
+        }
+        y += 58.;
+        y
+    }
+
+    fn put_in_game(&mut self, replace: bool) {
+        self.keep_edit();
+        let Some(skin) = self.my_skin() else { return };
+        let t = self.target.as_mut().unwrap();
+        (t.saving, t.replace) = (true, None);
+        let game = t.game;
+        let source = Source::for_game(self.st(), &skin, Some(game));
+        let saved = self
+            .cfg()
+            .rest
+            .get("games")
+            .and_then(|g| g[games::name(game)].as_str().map(PathBuf::from));
+        let (dir, line_up) = (self.st().dir.join("making").join("put"), self.cfg().line_up);
+        let tx = self.news.0.clone();
+        std::thread::spawn(move || {
+            let home = saved
+                .filter(|dir| games::is_home(game, dir))
+                .or_else(|| games::find(game))
+                .or_else(|| ask_folder(&format!("Where is {} installed?", games::name(game))));
+            let put = match &home {
+                None => Put::NoGame,
+                Some(home) if !games::is_home(game, home) => {
+                    Put::Failed(format!("{} is not in that folder.", games::name(game)))
+                }
+                Some(home) if !replace && games::place(game, home, &skin.name).exists() => Put::Exists,
+                Some(home) => {
+                    let done = forge::made_for(&source, game, &dir, line_up)
+                        .and_then(|files| games::put(game, home, &skin.name, &files));
+                    match done {
+                        Ok(_) => Put::Done,
+                        Err(e) => Put::Failed(format!("Could not save it. {e}")),
+                    }
+                }
+            };
+            let _ = tx.send(News::Put(game, home, put));
+        });
+    }
+
+    pub(super) fn put_done(&mut self, game: To, home: Option<PathBuf>, put: Put) {
+        if let Some(home) = home.filter(|h| games::is_home(game, h)) {
+            let known = self.set().rest.entry("games").or_insert(serde_json::json!({}));
+            known[games::name(game)] = home.to_string_lossy().into()
+        }
+        if let Some(t) = &mut self.target {
+            t.saving = false;
+            t.replace = matches!(put, Put::Exists).then(Instant::now)
+        }
+        let say = match put {
+            Put::Done if game == To::Etterna => "It's in Etterna. Pick it as your noteskin there.".into(),
+            Put::Done => format!("It's in {}. Pick it in the options there.", games::name(game)),
+            Put::Exists => format!("{} already has a skin with this name.", games::name(game)),
+            Put::Failed(e) => e,
+            Put::NoGame => return,
+        };
+        self.toast = Some((say, Instant::now()));
+        self.save()
+    }
+}

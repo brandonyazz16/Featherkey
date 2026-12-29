@@ -1,7 +1,7 @@
-//! The site and the app must judge exactly alike. FK_PARITY points at runs recorded on the site.
+//! Judging must never change by accident. FK_PARITY points at runs recorded before.
 use featherkey::{chart, game::*};
 #[test]
-fn same_as_the_site() {
+fn judges_the_same_as_before() {
     let Ok(p) = std::env::var("FK_PARITY") else { return };
     let song = chart::parse(&std::fs::read_to_string(std::env::var("FK_PARITY_SONG").unwrap()).unwrap());
     let l: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();

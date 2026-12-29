@@ -2,6 +2,7 @@
 //! FK_SKIN_OUT keeps the files.
 use featherkey::{
     forge::{self, To},
+    games,
     skin::{self, Skin},
     store::Store,
 };
@@ -61,7 +62,11 @@ fn every_skin_for_every_game() {
                         b.skins.iter().map(|x| &x.name).collect::<Vec<_>>()
                     )
                 });
-            for keys in if game == To::Etterna { vec![4, 6] } else { vec![4, 5, 6] } {
+            for keys in if game == To::Etterna {
+                vec![4, 6, 7]
+            } else {
+                vec![4, 5, 6, 7]
+            } {
                 let (x, y) = (
                     skin::prepare(k, keys, &s.settings.look_of(&format!("{}:{keys}", k.id), k.look(keys))),
                     skin::prepare(n, keys, &n.look(keys)),
@@ -279,7 +284,15 @@ fn etterna_rules(f: &std::path::Path, who: &str) {
             .collect();
         assert_eq!(l.len(), 1, "{who}: {n} is {l:?}")
     };
-    for dir in ["Left", "Down", "Up", "Right", "UpLeft", "UpRight"] {
+    let seven = top.replace("/dance/", "/kb7/");
+    assert_eq!(
+        files.iter().filter(|x| x.0.starts_with(&seven)).count(),
+        mine.len(),
+        "{who}"
+    );
+    for dir in [
+        "Left", "Down", "Up", "Right", "UpLeft", "UpRight", "Key1", "Key2", "Key3", "Key4", "Key5", "Key6", "Key7",
+    ] {
         for n in [
             "Tap Note",
             "Hold Head",
@@ -317,7 +330,7 @@ fn moving_pictures() {
     let mut z = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
     let o = zip::write::SimpleFileOptions::default();
     let mut ini = "[General]\nName: Moving\nVersion: 2.5\n".to_string();
-    for keys in [4, 5, 6] {
+    for keys in [4, 5, 6, 7] {
         ini += &format!("[Mania]\nKeys: {keys}\nHitPosition: 402\nHit300g: m300g\nHit0: m0\n");
         for c in 0..keys {
             ini += &format!(
@@ -365,4 +378,65 @@ fn moving_pictures() {
     has(&qs, "Judgements/judge-miss.png");
     has(&zip, "NoteSkins/dance/Moving/_Left Tap Note 8x1 (res 512x64).png");
     has(&zip, "Assets/Judgments/Moving 1x6 (Doubleres).png");
+
+    // Quaver hides a hold when its body is half as long as the end is high, so that can't be over half a note
+    let all = read_all(&qs);
+    let picture = |n: &str| size(&all.iter().find(|x| x.0 == format!("4k/HitObjects/{n}.png")).unwrap().1);
+    let (note, end) = (picture("note-holdhitobject-1"), picture("note-holdend-1"));
+    let of_lane = |x: (u32, u32)| x.1 as f32 / x.0 as f32;
+    assert!((of_lane(end) - of_lane(note) / 2.).abs() < 0.01, "{end:?} for {note:?}");
+
+    // what you change for Quaver is remembered, and stays there
+    let quaver = Some(To::Quaver);
+    let mut look = forge::look_for(&st, &skin, 4, quaver);
+    let own = forge::look_for(&st, &skin, 4, None);
+    look.lane = 70.;
+    look.judge.on = false;
+    look.extras.get_mut("kps").unwrap().on = false;
+    let first = forge::first_look(&st, &skin, 4, quaver);
+    let key = forge::look_key(&skin.id, 4, quaver);
+    st.settings.use_look(&key, first.clone());
+    st.settings.look = look.clone();
+    st.settings.use_look("plain", Default::default());
+    // looking at it again changes nothing
+    st.settings.use_look(&key, first);
+    st.settings.use_look("plain", Default::default());
+    assert_eq!(forge::look_for(&st, &skin, 4, quaver), look);
+    assert_eq!(forge::look_for(&st, &skin, 4, None), own);
+    forge::export(&st, &skin, To::Quaver, &qs).unwrap();
+    quaver_rules(&qs, "changed");
+    let all = read_all(&qs);
+    let ini = String::from_utf8(all[all.iter().position(|x| x.0 == "skin.ini").unwrap()].1.clone()).unwrap();
+    let four = ini.split("[4K]").nth(1).unwrap().split("[5K]").next().unwrap();
+    assert!(
+        four.contains("ColumnSize = 112") && four.contains("KpsDisplayScale = 0"),
+        "{four}"
+    );
+
+    // into the games themselves
+    for game in [To::Osu, To::Quaver, To::Etterna] {
+        let dir = home.join("games").join(games::name(game));
+        let _ = std::fs::create_dir_all(dir.join("NoteSkins").join("dance"));
+        let _ = std::fs::create_dir_all(dir.join("Assets"));
+        let _ = std::fs::write(dir.join("osu!.exe"), "");
+        let _ = std::fs::write(dir.join("Quaver.exe"), "");
+        assert!(games::is_home(game, &dir));
+        let source = forge::Source::for_game(&st, &skin, Some(game));
+        let files = forge::made_for(&source, game, &home.join("made"), true).unwrap();
+        let at = games::put(game, &dir, &skin.name, &files).unwrap();
+        std::fs::write(at.join("old.txt"), "").unwrap();
+        let again = games::put(game, &dir, &skin.name, &files).unwrap();
+        assert!(at == again && !at.join("old.txt").exists(), "{at:?}");
+        let main = if game == To::Etterna {
+            "NoteSkin.lua"
+        } else {
+            "skin.ini"
+        };
+        assert!(at.join(main).exists() && games::place(game, &dir, &skin.name) == at);
+        let seen = forge::open_files(&home.join("view"), game, &files).unwrap();
+        for keys in [4, 6, 7] {
+            let ready = skin::prepare(&seen, keys, &seen.look(keys));
+            assert!((0..keys).all(|c| ready.note[c][0].has().is_some()), "{game:?} {keys}")
+        }
+    }
 }

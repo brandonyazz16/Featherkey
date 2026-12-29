@@ -1,9 +1,9 @@
 [package]
 name = "featherkey"
-version = "1.0.8"
+version = "1.0.9"
 edition = "2021"
 license = "MIT"
-description = "A small, fast 4K/5K/6K rhythm game"
+description = "A small, fast 4K to 7K rhythm game"
 
 [dependencies]
 libm = "0.2"
