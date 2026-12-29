@@ -37,6 +37,8 @@ Featherkey is made for Windows. It also starts on Linux, but that is only used f
 | `src/make.rs` | The skin builder's window, the skin list and the right-click menu |
 | `src/peek.rs` | The skin preview when you hover |
 | `src/art.rs` | Song backgrounds and banners |
+| `src/player.rs` | Your rating, from your runs |
+| `src/update.rs` | Finds new versions and installs them |
 | `src/msd.rs` | Etterna's difficulty rating |
 | `src/rating.rs` | osu! star rating |
 | `src/store.rs` | Settings, songs, scores and skins on disk |

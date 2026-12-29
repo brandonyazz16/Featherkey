@@ -1885,8 +1885,8 @@ fn jack_loss(x: f32, s: &Side, stam: bool, buf: &mut Vec<f32>) -> f32 {
     sum
 }
 
-fn chisel(sides: &[Side; 2], max: f32, skill: usize, from: f32, by: f32, stam: bool) -> f32 {
-    let need = max * 0.93f32;
+fn chisel(sides: &[Side; 2], (max, goal): (f32, f32), skill: usize, from: f32, by: f32, stam: bool) -> f32 {
+    let need = max * goal;
     let mut buf = vec![];
     let mut got = |x: f32| -> f32 {
         let mut g = max * START[skill];
@@ -1953,6 +1953,70 @@ fn chisel(sides: &[Side; 2], max: f32, skill: usize, from: f32, by: f32, stam: b
 /// Overall, stream, jumpstream, handstream, stamina, jackspeed, chordjack and technical, as Etterna shows them. All
 /// 0 for charts it skips.
 pub fn msd(notes: &[Note], rate: f64) -> [f32; 8] {
+    calc(notes, rate, 0.93, false)
+}
+
+/// The same numbers for a run: how good you have to be to get this score. `score` is 1 for 100%.
+pub fn run_rating(notes: &[Note], rate: f64, score: f64) -> [f32; 8] {
+    calc(notes, rate, (score as f32).min(0.965), true)
+}
+
+/// A low score counts for less than what it takes to get it.
+fn for_low(rating: f32, goal: f32) -> f32 {
+    if goal >= 0.9 {
+        rating
+    } else {
+        (rating / (1. + (0.9 - goal)).powf(3.25)).clamp(0., 100.)
+    }
+}
+
+/// Short charts, and ones that are mostly empty, count for less.
+fn length_factor(nps: &[Vec<f32>; 2]) -> f32 {
+    let all: Vec<f32> = nps[0].iter().zip(&nps[1]).map(|(a, b)| 0. + a + b).collect();
+    let busy = all.iter().filter(|x| **x > 0.).count();
+    if busy == 0 {
+        return 0.1;
+    }
+    let average = all.iter().filter(|x| **x > 0.).fold(0f32, |a, x| a + x) / busy as f32;
+    let failed = all.iter().filter(|x| **x > 0. && **x < average * 0.65).count();
+    let seconds = (busy - failed) as f32 * 0.5;
+    (0.3 * ((seconds + 1.).ln() / 6.2f32.ln()) + 0.3).clamp(0.1, 1.)
+}
+
+/// What several ratings come to together. Good ones count for the most.
+fn together_as(ratings: &[f32], steep: f64, more: f32) -> f32 {
+    let (mut r, mut by) = (0f32, 10.24f32);
+    for _ in 0..11 {
+        loop {
+            r += by;
+            let sum: f64 = ratings
+                .iter()
+                .map(|x| (2. / libm::erfc(steep * (x - r) as f64) - 2.).max(0.))
+                .sum();
+            if 2f64.powf(r as f64 * 0.1) >= sum {
+                break;
+            }
+        }
+        r -= by;
+        by /= 2.
+    }
+    r += by * 2.;
+    r * more
+}
+
+/// Etterna's player rating from the ratings of your best runs: overall first, then each skill.
+pub fn player(runs: &[[f32; 8]]) -> [f32; 8] {
+    let mut o = [0.; 8];
+    for skill in 1..8 {
+        let mut l: Vec<f32> = runs.iter().map(|x| x[skill]).collect();
+        l.sort_by(f32::total_cmp);
+        o[skill] = together_as(&l, 0.1, 1.05).clamp(0., 100.)
+    }
+    o[0] = o[1..].iter().sum::<f32>() / 7.;
+    o
+}
+
+fn calc(notes: &[Note], rate: f64, goal: f32, run: bool) -> [f32; 8] {
     let mut l: Vec<(i64, usize)> = notes
         .iter()
         .filter(|n| n.lane < 4)
@@ -2060,7 +2124,7 @@ pub fn msd(notes: &[Note], rate: f64) -> [f32; 8] {
         }
         s
     });
-    let mut v: [f32; 6] = std::array::from_fn(|k| chisel(&sides, max, k, 0.1, 10.24, false));
+    let mut v: [f32; 6] = std::array::from_fn(|k| chisel(&sides, (max, goal), k, 0.1, 10.24, false));
     let top = |v: &[f32; 6]| {
         let mut b = 0;
         for k in 1..6 {
@@ -2077,11 +2141,12 @@ pub fn msd(notes: &[Note], rate: f64) -> [f32; 8] {
     }
     for k in 0..6 {
         if v[k] > base * 0.9 {
-            v[k] = chisel(&sides, max, k, v[k] * 0.9, 0.32, true)
+            v[k] = chisel(&sides, (max, goal), k, v[k] * 0.9, 0.32, true)
         }
     }
     let mut st = v[first];
-    if top(&v) == 3 {
+    let jacks_most = top(&v) == 3;
+    if jacks_most {
         st *= 0.8
     }
     let stamina = st * (st / base - 0.015).powf(2.5).clamp(0.8, 1.08) * 0.93;
@@ -2089,23 +2154,24 @@ pub fn msd(notes: &[Note], rate: f64) -> [f32; 8] {
     let part = |k: usize| if one == 0. { 9999999. } else { size[k] as f32 / one };
     v[4] *= (part(3) + part(2) + part(1) + 0.2).clamp(0.5, 1.) * 1.015;
     let mut o = [0., v[0], v[1], v[2], stamina, v[3], v[4], v[5]];
-    let (mut r, mut by) = (0f32, 10.24f32);
-    for _ in 0..11 {
-        loop {
-            r += by;
-            let sum: f64 = o
-                .iter()
-                .map(|x| (2. / libm::erfc(0.25 * (x - r) as f64) - 2.).max(0.))
-                .sum();
-            if 2f64.powf(r as f64 * 0.1) >= sum {
-                break;
+    if run {
+        for x in &mut o {
+            *x = for_low(*x, goal).min(40.);
+            if jacks_most {
+                *x = for_low(*x, goal)
             }
         }
-        r -= by;
-        by /= 2.
     }
-    r += by * 2.;
+    let all = together_as(&o, 0.25, 1.11);
     let high = o.iter().fold(0f32, |a, x| mx(a, *x));
-    o[0] = mx(high, r * 1.11);
+    o[0] = mx(high, all);
+    if run {
+        let mut factor = length_factor(&nps);
+        let best = (1..8).fold(1, |a, k| if o[k] > o[a] { k } else { a });
+        if best == 5 || best == 6 {
+            factor = root(factor)
+        }
+        o.iter_mut().for_each(|x| *x *= factor)
+    }
     o
 }

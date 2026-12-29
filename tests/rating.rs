@@ -23,6 +23,48 @@ fn dump() {
     std::fs::write(f, o).unwrap()
 }
 
+/// The rating of a run against Etterna's own calculator. FK_SSR has its answers: chart, speed, score and the numbers.
+#[test]
+fn runs_like_etterna() {
+    let (Ok(f), Ok(m)) = (std::env::var("FK_CHARTS"), std::env::var("FK_SSR")) else {
+        return;
+    };
+    let text = std::fs::read_to_string(f).unwrap();
+    let charts: Vec<Vec<featherkey::chart::Note>> = text
+        .split("# ")
+        .skip(1)
+        .map(|chart| {
+            let notes = chart.lines().skip(1).map(|line| {
+                let v: Vec<f64> = line.split(' ').map(|x| x.parse().unwrap()).collect();
+                featherkey::chart::Note {
+                    time: v[0],
+                    lane: v[1] as usize,
+                    end: v[2],
+                }
+            });
+            notes.collect()
+        })
+        .collect();
+    let (mut n, mut off, mut worst) = (0, 0, 0f32);
+    for line in std::fs::read_to_string(m).unwrap().lines() {
+        let v: Vec<f64> = line.split(' ').map(|x| x.parse().unwrap()).collect();
+        let got = featherkey::msd::run_rating(&charts[v[0] as usize], v[1], v[2]);
+        n += 8;
+        for k in 0..8 {
+            let d = (got[k] - v[k + 3] as f32).abs();
+            worst = worst.max(d);
+            if d > 0.006 {
+                off += 1;
+                if off < 6 {
+                    println!("{line}\n  {got:.4?}")
+                }
+            }
+        }
+    }
+    println!("{n} numbers, {off} off, worst {worst}");
+    assert!(n > 1000 && off * 1000 < n, "{off} of {n} are off")
+}
+
 /// Our Etterna numbers against Etterna's own calculator. FK_CHARTS holds the charts, FK_MINA its answers, a line for
 /// each chart and speed.
 #[test]

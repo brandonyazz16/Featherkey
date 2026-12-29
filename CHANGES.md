@@ -1,11 +1,19 @@
+## 1.0.14
+Your rating, at the top of the menu, worked out exactly like Etterna does it. Every run on a 4K chart has one too, in Scores.
+New versions: Featherkey tells you when there is one and can put itself up to date. You can say no, or turn it off in Settings, About.
+
 ## 1.0.13
 Every run you finish is kept now. Scores, in the menu, has a bar for each one, and clicking one shows its end screen again.
 Best run only shows your best run, like the end screen. The menu starts on the last one.
 The offset can be set to exactly 0 again, and has buttons for 1 ms at a time. Fix my offset only shows right after a run.
+
+## 1.0.12
 Skin previews and Customize go through every judgment, from Marvelous to Miss.
 
 ## 1.0.11
 Long notes in skins exported for Etterna were upside down with downscroll. Fixed. Export yours again to get them right.
+
+## 1.0.10
 Switching the game or the key count while exporting a skin could crash. Fixed.
 
 ## 1.0.9

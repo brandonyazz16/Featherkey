@@ -70,7 +70,21 @@ enum Popup {
     More,
     Skins,
     Forge,
+    Update,
     Quit,
+}
+
+/// A new version, and how getting it goes.
+struct NewVersion {
+    found: crate::update::Found,
+    state: Fetch,
+}
+
+#[derive(Clone, PartialEq)]
+enum Fetch {
+    Asking,
+    Loading,
+    Failed(String),
 }
 
 enum News {
@@ -87,6 +101,9 @@ enum News {
     Fast(u64, f64, Pcm),
     Peek(String, Look, Box<skin::Ready>),
     Art(String, [Option<skin::Image>; 2]),
+    Rated(Box<crate::player::Player>),
+    Update(crate::update::Found),
+    Updated(Result<PathBuf, String>),
     Made(u64, Result<(Box<skin::Ready>, Look), String>),
     Forged(Result<(String, String), String>),
 }
@@ -198,6 +215,11 @@ struct Core {
     paused: f64,
     result: Option<(Record, bool, bool)>,
     scores: scores::Scores,
+    player: crate::player::Player,
+    update: Option<NewVersion>,
+    /// Whether that is being worked out right now, and how many runs and songs it was for.
+    rating: bool,
+    rated: (usize, usize),
     started: bool,
     section: usize,
     scroll: f32,
@@ -334,9 +356,12 @@ impl Core {
             .iter()
             .position(|s| s.title == store.settings.song)
             .unwrap_or(0);
-        let script = std::env::var("FK_SCRIPT")
+        let script: Vec<String> = std::env::var("FK_SCRIPT")
             .map(|s| s.split(';').map(|x| x.trim().to_string()).collect())
             .unwrap_or_default();
+        crate::update::clean();
+        let asked = script.is_empty() || std::env::var_os("FEATHERKEY_UPDATE").is_some();
+        let look = store.settings.updates && asked;
         let _ = std::fs::remove_dir_all(store.dir.join("trash"));
         let _ = std::fs::remove_dir_all(store.dir.join("making"));
         let mut c = Core {
@@ -387,6 +412,10 @@ impl Core {
             paused: 0.,
             result: None,
             scores: Default::default(),
+            player: Default::default(),
+            update: None,
+            rating: false,
+            rated: (0, 0),
             started: false,
             section: 0,
             scroll: 0.,
@@ -467,6 +496,14 @@ impl Core {
             script,
             frame: 0,
         };
+        if look {
+            let tx = c.news.0.clone();
+            std::thread::spawn(move || {
+                if let Some(found) = crate::update::check() {
+                    let _ = tx.send(News::Update(found));
+                }
+            });
+        }
         let n = c.st().songs[song].charts.len();
         let s = c.set();
         s.pick = s.pick.min(n - 1);
@@ -1785,6 +1822,47 @@ impl Core {
     }
 
     /// What else you can do with a song.
+    /// Asks whether you want the new version. Only a security fix has no way around it, unless it can't be had.
+    fn update_box(&mut self, p: &mut Pen) {
+        let Some(new) = &self.update else {
+            return self.close();
+        };
+        let (found, state) = (new.found.clone(), new.state.clone());
+        let (x, y, w, _) = self.popup_box(p, 440., 194.);
+        let half = (w - 64.) / 2.;
+        let title = format!("Featherkey {} is out", found.version);
+        p.text(&title, x + 28., y + 42., 26., true, WHITE, Align::Left);
+        let text = match &state {
+            Fetch::Asking if found.must => "This one fixes a security problem.",
+            Fetch::Asking => "Your songs, skins and scores stay.",
+            Fetch::Loading => "Downloading. Featherkey restarts by itself.",
+            Fetch::Failed(e) => e,
+        };
+        p.text_in(text, x + 28., y + 78., w - 56., 15.5, false, SOFT);
+        if state == Fetch::Loading {
+            self.popup = Popup::Update; // a click beside it doesn't stop it
+            return;
+        }
+        let no = !found.must || state != Fetch::Asking;
+        let wide = if no { half } else { w - 56. };
+        if self.ui.button(p, x + 28., y + 118., wide, 48., "Update", true) {
+            if let Some(new) = &mut self.update {
+                new.state = Fetch::Loading
+            }
+            let tx = self.news.0.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(News::Updated(crate::update::install(&found)));
+            });
+            return;
+        }
+        let beside = self.popup != Popup::Update;
+        if no && (beside || self.ui.button(p, x + 36. + half, y + 118., half, 48., "Not now", false)) {
+            self.set().not_now = found.version;
+            self.update = None;
+            self.close()
+        }
+    }
+
     fn quit_box(&mut self, p: &mut Pen) {
         let (x, y, w, _) = self.popup_box(p, 400., 164.);
         let half = (w - 64.) / 2.;
@@ -2018,6 +2096,29 @@ impl Core {
                 News::Mine(p) => {
                     if self.store.is_some() {
                         self.my_picture(&p)
+                    }
+                }
+                News::Rated(player) => {
+                    self.player = *player;
+                    self.rating = false
+                }
+                News::Update(found) => {
+                    if found.must || self.cfg().not_now != found.version {
+                        self.update = Some(NewVersion {
+                            found,
+                            state: Fetch::Asking,
+                        })
+                    }
+                }
+                News::Updated(Ok(exe)) => {
+                    self.save();
+                    if std::process::Command::new(exe).spawn().is_ok() {
+                        self.leave = true
+                    }
+                }
+                News::Updated(Err(e)) => {
+                    if let Some(new) = &mut self.update {
+                        new.state = Fetch::Failed(e)
                     }
                 }
                 News::Say(m) => self.busy = m,
@@ -2378,6 +2479,10 @@ impl Core {
 
     fn menu_screen(&mut self, p: &mut Pen, dt: f32) {
         let (w, h) = (p.width(), p.height());
+        self.rate_player();
+        if self.update.is_some() && self.popup == Popup::None {
+            self.popup = Popup::Update
+        }
         self.ui.off = self.popup != Popup::None;
         if self.ui.pressed && !self.ui.off {
             self.typing = false
@@ -2404,6 +2509,8 @@ impl Core {
         p.text("Featherkey", 20., 28., 18., true, WHITE, Align::Left);
         let tw = p.text_width("Featherkey", 18., true);
         p.text(env!("CARGO_PKG_VERSION"), 26. + tw, 29., 15., false, SOFT, Align::Left);
+        let left = 26. + tw + p.text_width(env!("CARGO_PKG_VERSION"), 15., false) + 28.;
+        self.player_bar(p, left, w - 350. - left);
         if self.ui.button(p, w - 126., 6., 114., 44., "Settings", false) {
             self.popup = Popup::Settings;
             self.scroll = 0.
@@ -2435,6 +2542,7 @@ impl Core {
             Popup::More => self.more_box(p),
             Popup::Skins => self.skins_box(p),
             Popup::Forge => self.forge_box(p),
+            Popup::Update => self.update_box(p),
             Popup::Quit => self.quit_box(p),
         }
     }
@@ -4295,6 +4403,19 @@ impl Core {
                         yy += 60.
                     }
                     8 => {
+                        if self.ui.toggle(
+                            p,
+                            ix,
+                            yy,
+                            iw,
+                            "Look for new versions",
+                            "At the start, on GitHub. You are asked before anything is downloaded",
+                            s.updates,
+                        ) {
+                            self.set().updates = !s.updates;
+                            self.save()
+                        }
+                        yy += 62.;
                         for t in [
                             format!("Featherkey {}", env!("CARGO_PKG_VERSION")),
                             format!("Your files: {}", self.st().dir.display()),

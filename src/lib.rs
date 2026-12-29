@@ -26,6 +26,7 @@ pub mod input;
 
 pub mod msd;
 
+pub mod player;
 pub mod rating;
 
 pub mod skin;
@@ -35,3 +36,4 @@ pub mod store;
 pub mod to_etterna;
 pub mod to_quaver;
 pub mod ui;
+pub mod update;

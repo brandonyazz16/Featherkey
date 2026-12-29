@@ -1,7 +1,7 @@
 //! Your runs in the menu: the latest, the best, or a bar for every one there is. Clicking a bar shows its end screen
 //! again.
 use super::*;
-use crate::history::Line;
+use crate::{history::Line, player::SKILLS};
 
 /// How high a bar is, with the space under it.
 const ROW: f32 = 52.;
@@ -55,6 +55,41 @@ pub(super) struct Open {
 }
 
 impl Core {
+    /// Works out your rating again when there are new runs or songs, beside the game.
+    pub(super) fn rate_player(&mut self) {
+        let songs = self.st().songs.len();
+        let now = (self.store.as_mut().unwrap().past().len(), songs);
+        if self.rating || self.rated == now {
+            return;
+        }
+        (self.rating, self.rated) = (true, now);
+        let (work, tx) = (self.store.as_mut().unwrap().rating_work(), self.news.0.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(News::Rated(Box::new(work.done())));
+        });
+    }
+
+    /// Your rating at the top of the menu, with as many of its skills as fit.
+    pub(super) fn player_bar(&mut self, p: &mut Pen, x: f32, room: f32) {
+        let skills = self.player.skills;
+        if skills[0] <= 0. {
+            return;
+        }
+        let mut left = x;
+        for (i, (name, value)) in SKILLS.iter().zip(skills).enumerate() {
+            let name = if i == 0 { "Your rating" } else { name };
+            let value = format!("{value:.2}");
+            let size = if i == 0 { 20. } else { 15. };
+            let wide = p.text_width(name, 12., false).max(p.text_width(&value, size, i == 0));
+            if left + wide > x + room {
+                break;
+            }
+            p.text(name, left, 17., 12., false, SOFT, Align::Left);
+            p.text(&value, left, 37., size, i == 0, WHITE, Align::Left);
+            left += wide + if i == 0 { 26. } else { 16. }
+        }
+    }
+
     fn list_runs(&mut self) {
         let chart = Store::key(&self.st().songs[self.song], self.pick());
         let every = self.scores.every;
@@ -220,7 +255,8 @@ impl Core {
                 clicked = Some(line.clone())
             }
             let hot = b > a && self.ui.over(x, a, wide, b - a);
-            run_bar(p, line, (x, top, wide, ROW - 6.), hot, every, osu)
+            let worth = self.player.runs.get(&line.file).copied();
+            run_bar(p, line, worth, (x, top, wide, ROW - 6.), hot, every, osu)
         }
         p.unclip();
         if end > 0. {
@@ -260,7 +296,15 @@ impl Core {
 }
 
 /// One run. The bar goes from 60% to 100%, where the difference is.
-fn run_bar(p: &mut Pen, line: &Line, (x, y, w, h): (f32, f32, f32, f32), hot: bool, every: bool, osu: bool) {
+fn run_bar(
+    p: &mut Pen,
+    line: &Line,
+    worth: Option<f32>,
+    (x, y, w, h): (f32, f32, f32, f32),
+    hot: bool,
+    every: bool,
+    osu: bool,
+) {
     let value = line.shown(osu);
     let full = ((value - 60.) / 40.).clamp(0., 1.) as f32;
     p.round(x, y, w, h, 6., grey(32));
@@ -280,6 +324,9 @@ fn run_bar(p: &mut Pen, line: &Line, (x, y, w, h): (f32, f32, f32, f32), hot: bo
     let mut about = format!("{:.2}x, judge {}", line.rate, line.judge);
     if !mods.is_empty() {
         about += &format!(", {mods}")
+    }
+    if let Some(worth) = worth {
+        about = format!("Rated {worth:.2}, {about}")
     }
     let right = x + w - 14.;
     p.text(&when(line.at), right, up, 14., false, WHITE, Align::Right);
