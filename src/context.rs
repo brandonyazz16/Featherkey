@@ -149,6 +149,8 @@ impl Core {
                     tail(n).into()
                 }
                 Ctx::Skin(id) => {
+                    let on = has(&set.starred, id);
+                    add(if on { "Remove star" } else { "Star" }, Act::Do(What::Star));
                     add("Use this skin", Act::Do(What::Use));
                     add("Customize it", Act::Do(What::Edit));
                     add("Export for osu!", Act::Do(What::Skin(To::Osu)));
@@ -470,6 +472,7 @@ impl Core {
                     self.customize()
                 }
             }
+            (Ctx::Skin(id), What::Star) => self.star_skin(&id),
             (Ctx::Skin(id), What::Skin(To::AsItWas)) => self.export_skins(vec![id], To::AsItWas, None),
             (Ctx::Skin(id), What::Skin(game)) => self.export_to(id, game),
             (Ctx::Skin(id), What::Delete) => {

@@ -73,30 +73,36 @@ impl Core {
             Popup::Skins => true,
             _ => self.skin_typing,
         };
+        // the star beside it keeps only your favorites
+        let sw = w - 48.;
+        if self.icon(p, x + w - 40., y, 40., 40., Icon::Star, self.skin_star, true) {
+            self.skin_star = !self.skin_star;
+            self.skin_to = 0.
+        }
         let total = self.st().skins.len();
-        if self.ui.over(x, y, w, 40.) {
+        if self.ui.over(x, y, sw, 40.) {
             self.ui.hand = true
         }
         if self.ui.pressed {
-            let on = self.ui.over(x, y, w, 40.);
+            let on = self.ui.over(x, y, sw, 40.);
             if matches!(self.popup, Popup::Settings | Popup::None) {
                 self.skin_typing = on
             } else if self.popup == Popup::Forge && on {
                 self.make.naming = false
             }
         }
-        p.round(x, y, w, 40., 6., BLACK);
+        p.round(x, y, sw, 40., 6., BLACK);
         p.outline(
             x,
             y,
-            w,
+            sw,
             40.,
             6.,
             if typing { 2. } else { 1. },
             if typing { WHITE } else { LINE },
         );
         let q = self.skin_query.clone();
-        p.clip(x + 8., y, w - 16., 40.);
+        p.clip(x + 8., y, sw - 16., 40.);
         if q.is_empty() {
             p.text(
                 &format!("Search {total} skin{}", if total == 1 { "" } else { "s" }),
@@ -117,7 +123,9 @@ impl Core {
         p.unclip();
         let q = low(q.trim());
         // the plain look comes first; it has no skin
-        let l: Vec<Option<Arc<Skin>>> = (q.is_empty() && !marks)
+        let only = self.skin_star;
+        let stars = self.cfg().starred.clone();
+        let l: Vec<Option<Arc<Skin>>> = (q.is_empty() && !marks && !only)
             .then_some(None)
             .into_iter()
             .chain(
@@ -125,6 +133,7 @@ impl Core {
                     .skins
                     .iter()
                     .filter(|s| q.is_empty() || low(&s.name).contains(&q))
+                    .filter(|s| !only || stars.contains(&s.id))
                     .map(|s| Some(s.clone())),
             )
             .collect();
@@ -147,15 +156,12 @@ impl Core {
         }
         let sc = (self.skin_scroll.clamp(0., end) * p.zoom).round() / p.zoom;
         if l.is_empty() {
-            p.text(
-                "No skins match.",
-                x + w / 2.,
-                ly + 30.,
-                15.5,
-                false,
-                SOFT,
-                Align::Center,
-            )
+            let none = if only && q.is_empty() {
+                "No starred skins yet. Press the star on a skin."
+            } else {
+                "No skins match."
+            };
+            p.text(none, x + w / 2., ly + 30., 15.5, false, SOFT, Align::Center)
         }
         p.clip(x, ly, w, lh);
         let mut hit = None;
@@ -192,6 +198,19 @@ impl Core {
                     MID
                 },
             );
+            // the star shows on the ones that have it, and on the one you point at
+            let star = stars.iter().any(|x| x == id);
+            let room = if !id.is_empty() && (star || hot) { 28. } else { 0. };
+            let on_star = room > 0. && hot && self.ui.over(bx + bw - 34., by, 34., 38.);
+            if room > 0. {
+                let c = match (on, star || on_star) {
+                    (true, true) => BLACK,
+                    (false, true) => WHITE,
+                    (true, false) => grey(150),
+                    (false, false) => grey(138),
+                };
+                draw_icon(p, Icon::Star, bx + bw - 18., by + 19., c, star)
+            }
             let kw = if bw > 200. {
                 p.text_width(kind, 13., false) + 10.
             } else {
@@ -201,7 +220,7 @@ impl Core {
                 name,
                 bx + 12.,
                 by + 19.,
-                bw - 24. - kw,
+                bw - 24. - kw - room,
                 15.5,
                 on,
                 if on { BLACK } else { WHITE },
@@ -209,7 +228,7 @@ impl Core {
             if kw > 0. {
                 p.text(
                     kind,
-                    bx + bw - 12.,
+                    bx + bw - 12. - room,
                     by + 19.,
                     13.,
                     false,
@@ -225,7 +244,9 @@ impl Core {
                     self.open_ctx(context::Ctx::Skin(id.to_string()), self.ui.x, self.ui.y)
                 }
             }
-            if over && self.ui.click(bx, by, bw, 38.) {
+            if on_star && self.ui.click(bx + bw - 34., by, 34., 38.) {
+                self.star_skin(id)
+            } else if over && self.ui.click(bx, by, bw, 38.) {
                 hit = Some(id.to_string())
             }
         }
@@ -235,6 +256,17 @@ impl Core {
             p.round(x + w + 3., ly + (lh - bh) * sc / end, 4., bh, 2., grey(90))
         }
         hit
+    }
+
+    pub(super) fn star_skin(&mut self, id: &str) {
+        let l = &mut self.set().starred;
+        match l.iter().position(|x| x == id) {
+            Some(i) => {
+                l.remove(i);
+            }
+            None => l.push(id.into()),
+        }
+        self.save()
     }
 
     // ---- your skins

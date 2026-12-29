@@ -1,3 +1,6 @@
+## 1.0.23
+Skins can have a star too, and the star beside the search shows only those.
+
 ## 1.0.22
 Fixed: beatmaps with several songs weren't sorted out when their files had long names. Those songs were also missing their scroll changes, mines and osu! difficulty.
 

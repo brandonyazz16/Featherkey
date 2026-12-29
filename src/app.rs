@@ -264,6 +264,8 @@ struct Core {
     side: (Option<Instant>, u64),
     ticked: HashSet<String>,
     skin_query: String,
+    /// Only the skins with a star are shown.
+    skin_star: bool,
     skin_typing: bool,
     skin_scroll: f32,
     skin_to: f32,
@@ -470,6 +472,7 @@ impl Core {
             side: (None, 0),
             ticked: HashSet::new(),
             skin_query: String::new(),
+            skin_star: false,
             skin_typing: false,
             skin_scroll: 0.,
             skin_to: 0.,
