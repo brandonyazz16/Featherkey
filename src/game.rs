@@ -305,6 +305,8 @@ pub struct Run {
     pub auto: bool,
     /// For previews: autoplay hits like a person, going through every judgment. This is how many seconds each one lasts.
     pub show: Option<f64>,
+    /// Where in the wave of judgments a preview is, so it goes on where it was when the notes start over.
+    pub show_from: f64,
     /// Whether letting go of a hold is judged too.
     pub timed_releases: bool,
     /// Song speed. Judging always uses real time.
@@ -445,6 +447,7 @@ impl Run {
             mods,
             auto,
             show: None,
+            show_from: 0.,
             timed_releases: rel,
             rate,
             judge,
@@ -771,16 +774,18 @@ impl Run {
         }
     }
 
-    /// Which judgment a note gets in a preview, and how far off it has to be hit for that. None is a miss.
+    /// How far off a note is hit in a preview. None is a miss. It goes like a wave: from Marvelous down to Miss and back
+    /// up, first late and then early.
     fn shown(&self, time: f64, seconds: f64) -> Option<f64> {
+        const HALF: f64 = 11.;
+        let at = ((time + self.show_from) / seconds).rem_euclid(HALF * 2.);
+        let side = if at < HALF { 1. } else { -1. };
+        let down = (at % HALF).min(HALF - at % HALF);
+        let judgment = down as usize;
         let limits = &self.windows.limits;
-        let late = match (time / seconds).max(0.) as usize % 6 {
-            0 => 0.,
-            5 => return None,
-            j => (limits[j - 1] + limits[j]) / 2.,
-        };
-        // early and late take turns
-        Some(if (time * 8.) as usize % 2 == 0 { late } else { -late })
+        let end = limits.get(judgment)?;
+        let start = if judgment > 0 { limits[judgment - 1] } else { 0. };
+        Some((start + (end - start) * down.fract()) * side)
     }
 
     fn show_off(&mut self, column: usize, now: f64, seconds: f64) {
@@ -806,6 +811,7 @@ impl Run {
 
     /// Starts over from a point, as if nothing was played.
     pub fn rewind(&mut self, now: f64) {
+        self.show_from += self.now - now;
         for l in &mut self.lanes {
             for n in l {
                 n.state = State::Waiting;

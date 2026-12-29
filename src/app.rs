@@ -215,6 +215,10 @@ struct Core {
     paused: f64,
     result: Option<(Record, bool, bool)>,
     scores: scores::Scores,
+    /// The game a skin was last exported for.
+    last_game: crate::forge::To,
+    /// The mouse shows that something can be pulled wider.
+    pulling: bool,
     player: crate::player::Player,
     update: Option<NewVersion>,
     /// Whether that is being worked out right now, and how many runs and songs it was for.
@@ -412,6 +416,8 @@ impl Core {
             paused: 0.,
             result: None,
             scores: Default::default(),
+            last_game: crate::forge::To::Osu,
+            pulling: false,
             player: Default::default(),
             update: None,
             rating: false,
@@ -2250,11 +2256,10 @@ impl Core {
                 t += &format!(", keys read within {:.2} ms", m.key_top)
             }
             let h = p.height();
-            if self.scene == Scene::Menu {
-                p.text(&t, 178., 29., 14., false, SOFT, Align::Left)
-            } else {
-                p.loud(&t, 14., h - 18., 14., SOFT, Align::Left)
-            }
+            // over everything, in the same corner on every screen
+            let (wide, right) = (p.text_width(&t, 13., false), p.width() - 6.);
+            p.round(right - wide - 14., h - 25., wide + 14., 20., 5., alpha(BLACK, 0.75));
+            p.text(&t, right - 7., h - 15., 13., false, grey(214), Align::Right)
         }
         self.meter.tick(now);
         self.ui.next();

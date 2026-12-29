@@ -22,6 +22,8 @@ pub(super) struct Target {
     pub job: u64,
     busy: bool,
     replace: Option<Instant>,
+    /// Whether Customize was open before, to go back to it.
+    pub back: bool,
     saving: bool,
 }
 
@@ -109,6 +111,7 @@ impl Core {
             return;
         }
         self.set().skin = id;
+        self.last_game = game;
         self.target = Some(Target {
             game,
             keys,
@@ -120,6 +123,7 @@ impl Core {
             job: 0,
             busy: false,
             replace: None,
+            back: false,
             saving: false,
         });
         self.skin_for = None
@@ -143,6 +147,7 @@ impl Core {
     }
 
     fn aim(&mut self, game: To, keys: usize) {
+        self.last_game = game;
         self.keep_edit();
         self.drop_view();
         let t = self.target.as_mut().unwrap();
@@ -247,8 +252,7 @@ impl Core {
     /// The top of the panel: which game, which key count, and the two ways to save. Gives back where it ends.
     pub(super) fn target_panel(&mut self, p: &mut Pen, x: f32, mut y: f32, w: f32) -> f32 {
         let t = self.target.as_ref().unwrap();
-        let (game, keys, saving) = (t.game, t.keys, t.saving);
-        let sure = t.replace.map_or(false, |at| at.elapsed() < Duration::from_secs(8));
+        let (game, keys) = (t.game, t.keys);
         let name = self.my_skin().map_or(String::new(), |s| s.name.clone());
         p.text_in(&name, x, y + 10., w, 17., true, WHITE);
         y += 30.;
@@ -267,24 +271,43 @@ impl Core {
             }
         }
         y += 56.;
+        y
+    }
+
+    /// The two ways to save, at the bottom of the panel.
+    pub(super) fn target_buttons(&mut self, p: &mut Pen, x: f32, y: f32, w: f32) {
+        let t = self.target.as_ref().unwrap();
+        let (game, saving) = (t.game, t.saving);
+        let sure = t.replace.map_or(false, |at| at.elapsed() < Duration::from_secs(8));
+        let half = (w - 8.) / 2.;
         let text = if saving {
             "Saving".to_string()
         } else if sure {
-            "Replace the old one?".to_string()
+            "Replace the old?".to_string()
         } else {
             format!("Put it in {}", games::name(game))
         };
-        if self.ui.button(p, x, y, w, 46., &text, true) && !saving {
+        if self.ui.button(p, x, y, half, 40., &text, true) && !saving {
             self.put_in_game(sure)
         }
-        y += 54.;
-        if self.ui.button(p, x, y, w, 42., "Save it as a file", false) {
+        if self.ui.button(p, x + half + 8., y, half, 40., "Save as a file", false) {
             self.keep_edit();
             let id = self.cfg().skin.clone();
             self.export_skins(vec![id], game, None)
         }
-        y += 58.;
-        y
+    }
+
+    /// From Customize to the same skin in another game.
+    pub(super) fn export_from_here(&mut self) {
+        self.keep_edit();
+        if let Some(e) = self.edit.take() {
+            self.old_thumbs.extend(e.first)
+        }
+        let id = self.cfg().skin.clone();
+        self.export_to(id, self.last_game);
+        if let Some(t) = &mut self.target {
+            t.back = true
+        }
     }
 
     fn put_in_game(&mut self, replace: bool) {

@@ -591,7 +591,7 @@ impl Core {
             .as_ref()
             .map_or(true, |r| r.0 != k || r.2.elapsed().as_secs_f64() - 0.4 > r.1.end + 0.7)
         {
-            self.make.run = Some((k, peek::demo(k), Instant::now()))
+            self.make.run = Some((k, peek::demo(k, self.cfg().show_judges), Instant::now()))
         }
         {
             let r = self.make.run.as_mut().unwrap();

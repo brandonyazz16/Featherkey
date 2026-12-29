@@ -22,7 +22,7 @@ pub struct Peek {
 }
 
 /// Four beats that show every kind of note, over and over.
-pub(super) fn demo(k: usize) -> Run {
+pub(super) fn demo(k: usize, judges: bool) -> Run {
     let t = |b: f64| b * 0.25;
     let mut notes = vec![];
     let mut add = |b: f64, lane: usize, long: f64| {
@@ -59,7 +59,10 @@ pub(super) fn demo(k: usize) -> Run {
         ..Default::default()
     };
     let mut run = Run::new(&s, &c, true, 1., 4, false, Mods::default(), 1, &Extras::default());
-    run.show = Some(0.55);
+    run.show = judges.then_some(0.4);
+    // every one goes on where the last one was
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    run.show_from = START.get_or_init(Instant::now).elapsed().as_secs_f64();
     run
 }
 
@@ -188,13 +191,14 @@ impl Core {
             self.peek.run = None;
             return;
         }
+        let judges = self.cfg().show_judges;
         let pk = &mut self.peek;
         if pk
             .run
             .as_ref()
             .map_or(true, |r| r.0 != k || r.2.elapsed().as_secs_f64() - 0.4 > r.1.end + 0.7)
         {
-            pk.run = Some((k, demo(k), Instant::now()))
+            pk.run = Some((k, demo(k, judges), Instant::now()))
         }
         let r = pk.run.as_mut().unwrap();
         let t = r.2.elapsed().as_secs_f64() - 0.4;

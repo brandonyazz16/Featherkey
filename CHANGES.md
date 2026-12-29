@@ -1,3 +1,8 @@
+## 1.0.15
+The frame rate was on top of your rating. It is in the bottom right now, over everything, on every screen.
+The judgments in previews go down to Miss and back up like a wave, late and then early. They can be turned off in Customize.
+Customize has an Export button at the bottom, and its panel can be pulled wider by the edge.
+
 ## 1.0.14
 Your rating, at the top of the menu, worked out exactly like Etterna does it. Every run on a 4K chart has one too, in Scores.
 New versions: Featherkey tells you when there is one and can put itself up to date. You can say no, or turn it off in Settings, About.

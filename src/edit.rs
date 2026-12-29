@@ -66,7 +66,7 @@ pub struct Edit {
     sorted: Vec<(Spec, &'static str)>,
     thumbs: HashMap<String, Option<(u32, [f32; 6])>>,
     job: u64,
-    first: Vec<u32>,
+    pub first: Vec<u32>,
     reset: Option<Instant>,
 }
 
@@ -210,7 +210,7 @@ impl Core {
             (chart.keys == keys).then(|| self.chart_run())
         };
         let demo = own.is_none();
-        let mut run = own.unwrap_or_else(|| super::peek::demo(keys));
+        let mut run = own.unwrap_or_else(|| super::peek::demo(keys, self.cfg().show_judges));
         let from = if run.end > 30. {
             20f64.max(run.start - 1.)
         } else {
@@ -237,7 +237,7 @@ impl Core {
             &Extras::default(),
         );
         run.osu_on = st.settings.osu_acc;
-        run.show = Some(1.);
+        run.show = st.settings.show_judges.then_some(0.6);
         run
     }
 
@@ -270,7 +270,7 @@ impl Core {
             drag: None,
             past: vec![],
             was,
-            left: false,
+            left: st.settings.panel.1,
             scroll: 0.,
             scroll_to: 0.,
             end: 0.,
@@ -315,7 +315,12 @@ impl Core {
             self.old_thumbs.extend(e.first)
         }
         self.save();
+        let back = self.target.as_ref().map_or(false, |t| t.back);
         self.leave_target();
+        self.show_pull(false);
+        if back {
+            return self.customize();
+        }
         self.menu()
     }
 
@@ -573,14 +578,46 @@ impl Core {
         self.edit.as_mut().unwrap().wheel = Some(Instant::now())
     }
 
+    /// Where the panel is and how wide. Its edge can be pulled, like the edge of a window.
+    fn pull_panel(&mut self, full: f32, h: f32) -> (f32, f32) {
+        const PULL: u64 = 70;
+        let left = self.edit.as_ref().unwrap().left;
+        let most = (full * 0.6).clamp(340., 900.);
+        let mut wide = self.cfg().panel.0.min(most);
+        let edge = if left { wide } else { full - wide };
+        let near = self.ui.over(edge - 6., 0., 12., h) && self.edit.as_ref().unwrap().drag.is_none();
+        if near && self.ui.pressed {
+            self.ui.drag = Some(PULL);
+            self.ui.pressed = false
+        }
+        let pulled = self.ui.drag == Some(PULL);
+        if pulled {
+            wide = if left { self.ui.x } else { full - self.ui.x }
+                .round()
+                .clamp(340., most);
+            self.set().panel.0 = wide;
+            if !self.ui.held {
+                self.save()
+            }
+        }
+        self.show_pull(near && self.ui.drag.is_none() || pulled && self.ui.held);
+        (if left { 0. } else { full - wide }, wide)
+    }
+
+    fn show_pull(&mut self, on: bool) {
+        if self.pulling != on {
+            self.pulling = on;
+            self.win.set_cursor(if on {
+                winit::window::CursorIcon::EwResize
+            } else {
+                winit::window::CursorIcon::Default
+            })
+        }
+    }
+
     pub(super) fn edit_screen(&mut self, p: &mut Pen, dt: f32) {
         let (full, h) = (p.width(), p.height());
-        let pw = 392f32.min(full * 0.6);
-        let px = if self.edit.as_ref().unwrap().left {
-            0.
-        } else {
-            full - pw
-        };
+        let (px, pw) = self.pull_panel(full, h);
         let mouse = (self.ui.x, self.ui.y);
         // another game gets its whole screen beside the panel, since things sit in all of its corners
         let small = self.target.as_ref().map(|_| {
@@ -849,9 +886,14 @@ impl Core {
         }
         if self.ui.button(p, x + half + 8., 66., half, 40., "Move panel", false) {
             let e = self.edit.as_mut().unwrap();
-            e.left = !e.left
+            e.left = !e.left;
+            let left = e.left;
+            self.set().panel.1 = left;
+            self.save()
         }
-        let (top, view) = (118., h - 118.);
+        // the frame rate goes in the last few lines of the screen
+        let foot = if self.my_skin().is_some() { 78. } else { 0. };
+        let (top, view) = (118., h - 118. - foot);
         {
             let over = self.ui.over(px, top, pw, view);
             let d = self.ui.wheel;
@@ -870,7 +912,7 @@ impl Core {
         }
         p.clip(px, top, pw, view);
         let was = (self.ui.x, self.ui.y);
-        if self.ui.y < top {
+        if self.ui.y < top || self.ui.y > top + view {
             self.ui.y = -9999.
         }
         let start = top - (self.edit.as_ref().unwrap().scroll * p.zoom).round() / p.zoom;
@@ -880,6 +922,17 @@ impl Core {
         } else {
             y = self.skin_picker(p, x, y, w, (px, px + pw))
         }
+        let judges = set.show_judges;
+        let hint = "Off: previews only hit Marvelous";
+        if self.ui.toggle(p, x, y, w, "Show every judgment", hint, judges) {
+            self.set().show_judges = !judges;
+            let e = self.edit.as_mut().unwrap();
+            let long = if e.demo { 0.4 } else { 0.6 };
+            e.run.show = (!judges).then_some(long);
+            e.run.rewind(e.run.now);
+            self.save()
+        }
+        y += 60.;
         // parts
         p.text(
             "Drag to move, scroll to resize, pull the dot to turn.",
@@ -906,12 +959,14 @@ impl Core {
         if !l.iter().any(|x| x.0 == sel) {
             self.edit.as_mut().unwrap().selected = "lanes".into()
         }
+        let across = ((w + 8.) / 180.).floor().clamp(2., 4.) as usize;
+        let cell = (w - 8. * (across - 1) as f32) / across as f32;
         for (i, (id, name)) in l.iter().enumerate() {
-            let (bx, by) = (x + (i % 2) as f32 * (half + 8.), y + (i / 2) as f32 * 42.);
+            let (bx, by) = (x + (i % across) as f32 * (cell + 8.), y + (i / across) as f32 * 42.);
             let on = *id == sel;
             // osu! always shows the score
             let eye = *id != "lanes" && !(game == Some(crate::forge::To::Osu) && *id == "score");
-            let bw = half - if eye { 40. } else { 0. };
+            let bw = cell - if eye { 40. } else { 0. };
             let hit = self.ui.click(bx, by, bw, 36.);
             p.round(
                 bx,
@@ -992,7 +1047,7 @@ impl Core {
                 }
             }
         }
-        y += l.len().div_ceil(2) as f32 * 42. + 12.;
+        y += l.len().div_ceil(across) as f32 * 42. + 12.;
         // the picked part
         let sel = self.edit.as_ref().unwrap().selected.clone();
         let name = parts
@@ -1384,6 +1439,16 @@ impl Core {
         self.ui.y = was.1;
         if let Some(e) = &mut self.edit {
             e.end = y - start + 16.
+        }
+        if foot > 0. {
+            let fy = h - foot;
+            p.rect(px, fy, pw, foot, PANEL);
+            p.rect(px, fy, pw, 1., LINE);
+            if self.target.is_some() {
+                self.target_buttons(p, x, fy + 10., w)
+            } else if self.ui.button(p, x, fy + 10., w, 40., "Export", true) {
+                self.export_from_here()
+            }
         }
     }
 
