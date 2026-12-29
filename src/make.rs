@@ -45,7 +45,11 @@ impl Core {
             _ => None,
         }
     }
+    /// Whether what you type goes into a text box.
     pub(super) fn boxed(&self) -> bool {
+        if self.context_menu.is_some() {
+            return self.ctx_typing;
+        }
         matches!(self.popup, Popup::Forge | Popup::Skins)
             || (matches!(self.popup, Popup::Settings | Popup::None) && self.skin_typing)
     }

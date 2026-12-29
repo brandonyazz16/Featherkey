@@ -1,3 +1,8 @@
+## 1.0.18
+Fixed: you couldn't type a name for a new folder, or a new name for one.
+Dev tools has a "Check for updates" button.
+Updating looks for the newest version again when you press Update.
+
 ## 1.0.17
 Clicking skins is smooth now, also with hundreds of them. Every skin you had ever clicked made the menu slower.
 Lanes can be moved closer together without the notes getting smaller, and their background can be see-through or invisible. Both are in the editor, under Lanes and notes. The editor shows the song's picture too.

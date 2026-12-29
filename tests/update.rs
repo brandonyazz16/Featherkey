@@ -29,6 +29,10 @@ fn updates() {
     let mixed = [("v1.0.9", ""), ("v1.0.12", "Featherkey v1.0.12"), ("v1.0.10", "")];
     let new = read(&mixed, "1.0.8").unwrap();
     assert!(new.version == "1.0.12" && !new.must);
+    // from far behind, straight to the last one
+    let all: Vec<String> = (1..=20).map(|n| format!("v1.0.{n}")).collect();
+    let all: Vec<(&str, &str)> = all.iter().map(|t| (t.as_str(), "")).collect();
+    assert_eq!(read(&all, "1.0.14").unwrap().version, "1.0.20");
     let skipped = [("v1.1.0", ""), ("v1.0.99", "Fix [Security]")];
     assert!(read(&skipped, "1.0.9").unwrap().must && !read(&skipped, "1.0.99").unwrap().must);
 

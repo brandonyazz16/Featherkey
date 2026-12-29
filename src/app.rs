@@ -100,6 +100,8 @@ enum News {
     Art(String, [Option<skin::Image>; 2]),
     Rated(Box<crate::player::Player>),
     Update(crate::update::Found),
+    /// The answer to "Check for updates".
+    Checked(Result<Option<crate::update::Found>, String>),
     Updated(Result<PathBuf, String>),
     Made(u64, Result<(Box<skin::Ready>, Look), String>),
     Forged(Result<(String, String), String>),
@@ -295,6 +297,8 @@ struct Core {
     log: Option<(String, Vec<String>)>,
     want: export::Want,
     box_text: String,
+    /// How "Check for updates" went.
+    checked: String,
     sure: Option<Instant>,
     shot: Option<(u32, String)>,
     script: Vec<String>,
@@ -500,6 +504,7 @@ impl Core {
                 scores: true,
             },
             box_text: String::new(),
+            checked: String::new(),
             sure: None,
             shot: None,
             script,
@@ -508,7 +513,7 @@ impl Core {
         if look {
             let tx = c.news.0.clone();
             std::thread::spawn(move || {
-                if let Some(found) = crate::update::check() {
+                if let Ok(Some(found)) = crate::update::check() {
                     let _ = tx.send(News::Update(found));
                 }
             });
@@ -1440,6 +1445,10 @@ impl Core {
     }
 
     // ---- keys and mouse for the menus
+    fn takes_text(&self) -> bool {
+        self.typing || self.boxed() || self.field.is_some()
+    }
+
     fn text(&mut self, s: &str) {
         if self.store.is_none() {
             return;
@@ -2001,8 +2010,21 @@ impl Core {
                         })
                     }
                 }
+                // you asked, so "Not now" from before doesn't count
+                News::Checked(Ok(Some(found))) => {
+                    self.checked = format!("Featherkey {} is out", found.version);
+                    self.update = Some(NewVersion {
+                        found,
+                        state: Fetch::Asking,
+                    });
+                    if self.scene == Scene::Menu {
+                        self.popup = Popup::Update
+                    }
+                }
+                News::Checked(Ok(None)) => self.checked = "You have the newest version".into(),
+                News::Checked(Err(e)) => self.checked = e,
                 News::Updated(Ok(exe)) => {
-                    self.save();
+                    self.save_now();
                     if std::process::Command::new(exe).spawn().is_ok() {
                         self.leave = true
                     }
@@ -4148,7 +4170,17 @@ impl Core {
                                 let _ = std::process::Command::new("explorer").arg(&self.st().dir).spawn();
                             }
                         }
-                        yy += 60.
+                        yy += 50.;
+                        let look = self.ui.button(p, ix, yy, 190., 42., "Check for updates", false);
+                        p.text_in(&self.checked, ix, yy + 60., iw, 15.5, false, SOFT);
+                        if look && self.checked != "Looking" {
+                            self.checked = "Looking".into();
+                            let tx = self.news.0.clone();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(News::Checked(crate::update::check()));
+                            });
+                        }
+                        yy += 84.
                     }
                     8 => {
                         if self.ui.toggle(
@@ -4357,8 +4389,11 @@ impl Core {
                 ("scene", _) => println!("{:?}", self.scene),
                 ("popup", _) => println!("{:?} scroll {:.1} list {:.1}", self.popup, self.scroll, self.pos),
                 ("type", t) => {
+                    // only where the keyboard would type too
                     let t = t.replace('_', " ");
-                    self.text(&t)
+                    if self.takes_text() {
+                        self.text(&t)
+                    }
                 }
                 ("load", f) => {
                     let f = PathBuf::from(f);
@@ -4926,10 +4961,10 @@ impl ApplicationHandler for App {
                     c.screen = true;
                     return;
                 }
-                let was = c.typing || c.boxed() || c.field.is_some();
+                let was = c.takes_text();
                 c.key(&name, k.repeat);
                 if was
-                    && (c.typing || c.boxed() || c.field.is_some())
+                    && c.takes_text()
                     && !c.mods_down.0
                     && !matches!(
                         k.logical_key,

@@ -21,14 +21,17 @@ pub struct Found {
     pub sum: String,
 }
 
-/// Asks GitHub for the latest version. None if it is this one, or if there is no internet.
-pub fn check() -> Option<Found> {
+/// Asks GitHub for the latest version. None if it is this one, an error if GitHub can't be asked.
+pub fn check() -> Result<Option<Found>, String> {
     // for tests: GitHub's answer in a file
     let answer = match std::env::var_os("FEATHERKEY_UPDATE") {
-        Some(file) => fs::read(file).ok()?,
-        None => return latest_for(env!("CARGO_PKG_VERSION")),
+        Some(file) => fs::read(file).map_err(|e| e.to_string())?,
+        None => get(HOST, RELEASES)?,
     };
-    read(&answer, env!("CARGO_PKG_VERSION"))
+    if !serde_json::from_slice::<Value>(&answer).map_or(false, |v| v.is_array()) {
+        return Err("GitHub's answer made no sense. Try again later.".into());
+    }
+    Ok(read(&answer, env!("CARGO_PKG_VERSION")))
 }
 
 /// The latest version, if it is newer than the one given.
@@ -74,8 +77,11 @@ fn numbers(version: &str) -> Option<Vec<u32>> {
     version.split('.').map(|x| x.parse().ok()).collect()
 }
 
-/// Downloads the new version and puts it where this one is. Gives back what to start.
+/// Downloads the newest version and puts it where this one is. Gives back what to start.
 pub fn install(found: &Found) -> Result<PathBuf, String> {
+    // an even newer one may have come out since the question
+    let newest = check().ok().flatten();
+    let found = newest.as_ref().unwrap_or(found);
     let file = download(found)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     swap(&file, &found.sum, &exe)?;
