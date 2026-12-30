@@ -251,7 +251,6 @@ struct Core {
     mods_down: (bool, bool),
     dropped: Vec<PathBuf>,
     toast: Option<(String, Instant)>,
-    one: bool,
     art: u32,
     compose: Option<Box<song::Compose>>,
     testing: bool,
@@ -462,7 +461,6 @@ impl Core {
             mods_down: (false, false),
             dropped: vec![],
             toast: None,
-            one: false,
             art: 0,
             compose: None,
             testing: false,
@@ -871,19 +869,16 @@ impl Core {
             *y += 72.;
             // a single chart needs no row of its own
             if unit.contains(&w.core.song) && (set || first.charts.len() > 1) {
-                for &i in unit {
-                    let s = &w.st.songs[i];
-                    for j in 0..s.charts.len() {
-                        rows.push(Row {
-                            id: format!("c{}-{j}", s.id),
-                            what: What::Chart(i, j),
-                            y: *y,
-                            height: 48.,
-                            deep,
-                            from: Some(top + 10.),
-                        });
-                        *y += 51.
-                    }
+                for (i, j) in w.core.easy_first(unit) {
+                    rows.push(Row {
+                        id: format!("c{}-{j}", w.st.songs[i].id),
+                        what: What::Chart(i, j),
+                        y: *y,
+                        height: 48.,
+                        deep,
+                        from: Some(top + 10.),
+                    });
+                    *y += 51.
                 }
                 *y += 8.
             }
@@ -1007,6 +1002,70 @@ impl Core {
             .unwrap_or(0)
     }
 
+    /// The charts of these songs from easy to hard, with the same number of keys together. Until all of their numbers are
+    /// known it goes by notes per second, so they don't jump around one by one.
+    fn easy_first(&self, l: &[usize]) -> Vec<(usize, usize)> {
+        let st = self.st();
+        let mut all: Vec<((usize, usize), usize, Option<f64>, f64)> = vec![];
+        for &i in l {
+            for (j, c) in st.songs[i].charts.iter().enumerate() {
+                let known = self.hard.get(&self.hard_key(i, j)).copied();
+                let nps = if c.notes.len() < 2 { 0. } else { c.nps() };
+                all.push(((i, j), c.keys, known, nps))
+            }
+        }
+        let sure = all.iter().all(|x| x.2.is_some());
+        let by = |x: &((usize, usize), usize, Option<f64>, f64)| if sure { x.2.unwrap_or(0.) } else { x.3 };
+        all.sort_by(|a, b| a.1.cmp(&b.1).then(by(a).total_cmp(&by(b))));
+        all.into_iter().map(|x| x.0).collect()
+    }
+
+    /// Puts the open song in order once all of its numbers are there. They are asked for even when they are out of view.
+    fn sort_again(&mut self) {
+        let l = self.st().members(self.song);
+        let all: Vec<(usize, usize)> = self.easy_first(&l);
+        let missing = all
+            .iter()
+            .find(|(i, j)| !self.hard.contains_key(&self.hard_key(*i, *j)))
+            .copied();
+        match missing {
+            Some((i, j)) => {
+                self.level(i, j);
+            }
+            None => {
+                let rows: Vec<(usize, usize)> = self
+                    .rows
+                    .iter()
+                    .filter_map(|r| match r.what {
+                        What::Chart(i, j) => Some((i, j)),
+                        _ => None,
+                    })
+                    .collect();
+                let shown: Vec<(usize, usize)> = all.into_iter().filter(|x| rows.contains(x)).collect();
+                if rows != shown {
+                    // the one you are on stays where it is
+                    let here = (self.song, self.pick());
+                    let at = |c: &Core| {
+                        let mine = |r: &&Row| matches!(r.what, What::Chart(i, j) if (i, j) == here);
+                        c.rows.iter().find(mine).map_or(0., |r| r.y)
+                    };
+                    let was = at(self);
+                    self.layout();
+                    self.goal += at(self) - was
+                }
+            }
+        }
+    }
+
+    /// Under what name the difficulty of a chart is kept.
+    fn hard_key(&self, i: usize, c: usize) -> String {
+        let st = self.st();
+        let (s, set) = (&st.songs[i], &st.settings);
+        let l = &s.charts[c];
+        let ett = set.etterna && l.keys == 4;
+        format!("{ett} {:.2} {} {}", set.rate, l.notes.len(), Store::key(s, c))
+    }
+
     fn step(&mut self, d: i32) {
         let Some(at) = self.shown.iter().position(|&i| i == self.song) else {
             if let Some(&s) = self.shown.first() {
@@ -1023,15 +1082,30 @@ impl Core {
             let p = self.pick();
             return self.select(self.song, p);
         }
-        let c = self.pick() as i32 + d;
-        if c >= 0 && (c as usize) < self.st().songs[self.song].charts.len() {
-            return self.select(self.song, c as usize);
+        // through the charts from easy to hard, then on to the next song
+        let st = self.st();
+        let unit = |i: usize| -> Vec<usize> {
+            let whole = st.whole(&st.songs[i].id);
+            let mine = |j: &&usize| st.whole(&st.songs[**j].id) == whole;
+            self.shown.iter().filter(mine).copied().collect()
+        };
+        let now = unit(self.song);
+        let order = self.easy_first(&now);
+        let here = (self.song, self.pick());
+        let c = order.iter().position(|x| *x == here).unwrap_or(0) as i32 + d;
+        if c >= 0 && (c as usize) < order.len() {
+            let (i, j) = order[c as usize];
+            return self.select(i, j);
         }
-        let n = at as i32 + d;
-        if n >= 0 && (n as usize) < self.shown.len() {
-            let s = self.shown[n as usize];
-            let c = if d > 0 { 0 } else { self.st().songs[s].charts.len() - 1 };
-            self.select(s, c)
+        let next = if d > 0 {
+            self.shown[at..].iter().find(|i| !now.contains(i))
+        } else {
+            self.shown[..at].iter().rev().find(|i| !now.contains(i))
+        };
+        if let Some(&s) = next {
+            let l = self.easy_first(&unit(s));
+            let (i, j) = if d > 0 { l[0] } else { l[l.len() - 1] };
+            self.select(i, j)
         }
     }
 
@@ -1927,30 +2001,44 @@ impl Core {
     }
 
     /// Asks where to save, then writes the file beside the game.
-    fn export(&mut self, k: export::Kind, to: Option<PathBuf>) {
+    /// A song with all of its charts, and all the ones that came with it.
+    fn whole_song(&self, i: usize) -> Vec<(usize, Vec<usize>)> {
+        let st = self.st();
+        let charts = |i: usize| (0..st.songs[i].charts.len()).collect();
+        st.members(i).into_iter().map(|i| (i, charts(i))).collect()
+    }
+
+    fn export(&mut self, songs: Vec<(usize, Vec<usize>)>, k: export::Kind, to: Option<PathBuf>) {
         let st = Store::open();
-        let i = self.song;
-        let c = self.pick();
-        let title = self.st().songs[i].title.clone();
-        let charts: Vec<usize> = if self.one {
-            vec![c]
+        let here = self.st();
+        let title = if songs.len() > 1 {
+            here.big_title(&here.songs[songs[0].0]).to_string()
         } else {
-            (0..self.st().songs[i].charts.len()).collect()
+            here.songs[songs[0].0].title.clone()
+        };
+        let songs: Vec<(String, Vec<usize>)> = songs.into_iter().map(|(i, c)| (here.songs[i].id.clone(), c)).collect();
+        let end = if k == export::Kind::Own && songs.len() > 1 {
+            "zip"
+        } else {
+            k.ext()
         };
         let tx = self.news.0.clone();
         self.popup = Popup::None;
         std::thread::spawn(move || {
-            let name = format!("{}.{}", export::file_safe(&title), k.ext());
-            let Some(p) = to.or_else(|| ask_save(&name, k.ext())) else {
+            let name = format!("{}.{end}", export::file_safe(&title));
+            let Some(p) = to.or_else(|| ask_save(&name, end)) else {
                 return;
             };
             let _ = tx.send(News::Toast("Exporting".into()));
-            let r = st
-                .songs
+            let l: Vec<(&crate::chart::Song, Vec<usize>)> = songs
                 .iter()
-                .find(|s| s.title == title)
-                .ok_or("That song is gone.".to_string())
-                .and_then(|s| export::export(&st, s, &charts, k, &p));
+                .filter_map(|(id, c)| Some((st.songs.iter().find(|s| s.id == *id)?, c.clone())))
+                .collect();
+            let r = if l.len() == songs.len() {
+                export::export_all(&st, &l, k, &p)
+            } else {
+                Err("That song is gone.".into())
+            };
             let _ = tx.send(News::Toast(r.unwrap_or_else(|e| format!("Could not export. {e}"))));
         });
     }
@@ -2145,6 +2233,7 @@ impl Core {
                 News::Hard(k, v) => {
                     self.working.remove(&k);
                     self.hard.insert(k, v);
+                    self.sort_again()
                 }
                 News::Worth(at, v) => {
                     if self.worth.0 == at {
@@ -3012,12 +3101,13 @@ impl Core {
                 if l.contains(&self.song) {
                     self.centre()
                 } else {
-                    // the one with as many keys as you play now
-                    let keys = self.st().songs[self.song].charts[pick].keys;
-                    let has = |i: &&usize| self.st().songs[**i].charts.iter().any(|c| c.keys == keys);
-                    let i = *l.iter().find(has).unwrap_or(&l[0]);
-                    let a = self.alike(i);
-                    self.select(i, a)
+                    // the easiest with as many keys as you play now
+                    let st = self.st();
+                    let keys = st.songs[self.song].charts[pick].keys;
+                    let order = self.easy_first(&l);
+                    let same = order.iter().find(|(i, j)| st.songs[*i].charts[*j].keys == keys);
+                    let (i, j) = *same.unwrap_or(&order[0]);
+                    self.select(i, j)
                 }
             }
             Some((What::Chart(i, j), _)) => {
@@ -3536,7 +3626,7 @@ impl Core {
         let (s, rate) = (&st.songs[i], st.settings.rate);
         let l = &s.charts[c];
         let ett = st.settings.etterna && l.keys == 4;
-        let k = format!("{ett} {rate:.2} {} {}", l.notes.len(), Store::key(s, c));
+        let k = self.hard_key(i, c);
         if self.hard.contains_key(&k) {
             return self.hard(i, c).1;
         }
@@ -3561,7 +3651,7 @@ impl Core {
         let (s, rate) = (&st.songs[i], st.settings.rate);
         let l = &s.charts[c];
         let ett = st.settings.etterna && l.keys == 4;
-        let k = format!("{ett} {rate:.2} {} {}", l.notes.len(), Store::key(s, c));
+        let k = self.hard_key(i, c);
         let v = match self.hard.get(&k) {
             Some(v) => *v,
             None => {
@@ -4591,7 +4681,8 @@ impl Core {
                         "sm" => export::Kind::Etterna,
                         _ => export::Kind::Own,
                     };
-                    self.export(k, f)
+                    let l = self.whole_song(self.song);
+                    self.export(l, k, f)
                 }
                 ("backup", f) => {
                     let f = PathBuf::from(f);

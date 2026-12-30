@@ -1,3 +1,7 @@
+## 1.0.26
+The charts of a song go from easy to hard.
+Exporting a beatmap with several songs exports all of them in one file, each with its own music and picture.
+
 ## 1.0.25
 A beatmap with several songs is one song in the list now, with all of its difficulties under it. Each keeps its own music, picture and scores.
 A song with one chart is a single bar, with its difficulty and your best on it.

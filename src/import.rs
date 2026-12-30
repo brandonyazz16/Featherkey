@@ -1017,8 +1017,13 @@ impl Store {
                     })
                 }
             }
+            // our own song files, when a few were exported together
+            let own =
+                |x: &Item| ext(&x.path) == "txt" && x.bytes().map_or(false, |b| text(&b).starts_with("featherkey 1"));
             if hit {
                 songs.extend(mine)
+            } else if mine.iter().any(own) {
+                loose.extend(mine)
             } else {
                 skins.push((s, mine))
             }
@@ -1071,6 +1076,8 @@ impl Store {
         }
         for t in texts {
             match self.add_text(&t) {
+                // the same thing isn't said for every one of them
+                Ok(m) if said.contains(&m) => {}
                 Ok(m) => said.push(m),
                 Err(e) => bad.push(e),
             }
@@ -1091,7 +1098,7 @@ impl Store {
             said.push(if names.len() == 1 {
                 format!("Added the skin {}.", names[0])
             } else {
-                format!("Added {} skins. Pick one in Settings, Look.", names.len())
+                format!("Added {} skins. Pick one in Settings, Customize.", names.len())
             })
         }
         self.save();

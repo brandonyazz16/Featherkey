@@ -204,8 +204,9 @@ impl Core {
                         format!("Export {}K {}", c.keys, c.name)
                     }
                     Ctx::Song(i) | Ctx::More(i, _) => {
-                        let s = &st.songs[*i];
-                        let n = s.charts.iter().filter(|c| !c.notes.is_empty()).count();
+                        let l = st.members(*i);
+                        let charts = l.iter().flat_map(|&i| &st.songs[i].charts);
+                        let n = charts.filter(|c| !c.notes.is_empty()).count();
                         if n == 1 {
                             "Export 1 chart".into()
                         } else {
@@ -381,9 +382,13 @@ impl Core {
             }
             Act::Into(f) => self.put_in(&what, f),
             Act::Export(k) => {
-                self.one = matches!(what, Ctx::Chart(..));
-                self.ctx_pick(&what);
-                self.export(k, None)
+                // a chart alone, a song with everything in it
+                let songs = match what {
+                    Ctx::Chart(i, j) => vec![(i, vec![j])],
+                    Ctx::Song(i) | Ctx::More(i, _) => self.whole_song(i),
+                    _ => return,
+                };
+                self.export(songs, k, None)
             }
             Act::Do(d) => self.ctx_run(what, d),
             _ => {}

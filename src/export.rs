@@ -387,101 +387,125 @@ impl Kind {
     }
 }
 
-/// Writes one song. The sound goes in as it is when the other game can read it, so nothing is lost.
+/// Writes one song.
 pub fn export(st: &Store, s: &Song, charts: &[usize], k: Kind, to: &Path) -> Result<String, String> {
-    let l: Vec<&Chart> = charts
-        .iter()
-        .map(|&i| &s.charts[i])
-        .filter(|c| !c.notes.is_empty())
-        .collect();
-    if l.is_empty() {
-        return Err("There are no notes to export yet.".into());
+    export_all(st, &[(s, charts.to_vec())], k, to)
+}
+
+/// Writes songs that came as one, as one. Each keeps its own sound and picture. The sound goes in as it is when the other
+/// game can read it, so nothing is lost.
+pub fn export_all(st: &Store, songs: &[(&Song, Vec<usize>)], k: Kind, to: &Path) -> Result<String, String> {
+    let mut parts: Vec<(Song, Vec<Chart>)> = vec![];
+    for (s, charts) in songs {
+        let l: Vec<Chart> = charts
+            .iter()
+            .map(|&i| s.charts[i].clone())
+            .filter(|c| !c.notes.is_empty())
+            .collect();
+        if !l.is_empty() {
+            parts.push(((*s).clone(), l))
+        }
     }
-    if k == Kind::Own {
-        let one = Song {
-            charts: l.into_iter().cloned().collect(),
-            ..s.clone()
-        };
-        fs::write(to, crate::chart::write(&one, false)).map_err(|e| e.to_string())?;
+    let Some((first, _)) = parts.first() else {
+        return Err("There are no notes to export yet.".into());
+    };
+    let pack = songs.len() > 1;
+    let big = st.big_title(first).to_string();
+    let text = |s: &Song, l: Vec<Chart>| {
+        let one = Song { charts: l, ..s.clone() };
+        crate::chart::write(&one, false)
+    };
+    if k == Kind::Own && !pack {
+        let (s, l) = parts.remove(0);
+        fs::write(to, text(&s, l)).map_err(|e| e.to_string())?;
         return Ok("Saved. Drop it on Featherkey to add it back.".into());
     }
-    let b = st.audio(s)?;
-    let e = sound_ext(&b);
-    let (b, e) = if matches!(e, "mp3" | "ogg") || (e == "wav" && k == Kind::Etterna) {
-        (b, e)
-    } else {
-        (wav(b)?, "wav")
-    };
-    let audio = format!("audio.{e}");
-    let d = st.song_dir(&s.id);
-    let pic = |f: &str, n: &str| {
-        fs::read(d.join(f))
-            .ok()
-            .map(|b| (format!("{n}.{}", crate::art::ext(&b)), b))
-    };
-    let (back, card) = (pic("back", "bg"), pic("card", "banner"));
-    let (bn, cn) = (back.as_ref().map_or("", |x| &x.0), card.as_ref().map_or("", |x| &x.0));
     let mut z = Zip(zip::ZipWriter::new(BufWriter::new(
         fs::File::create(to).map_err(|e| e.to_string())?,
     )));
+    // no two files with the same name
     let mut seen: HashMap<String, usize> = HashMap::new();
-    if k == Kind::Etterna {
-        let mut sets: Vec<(Vec<Tempo>, Vec<&Chart>)> = vec![];
-        for c in l {
-            let t = s.tempo_of(c);
-            match sets.iter_mut().find(|x| x.0 == t) {
-                Some(x) => x.1.push(c),
-                None => sets.push((t.to_vec(), vec![c])),
-            }
+    let mut free = |n: String| {
+        let q = seen.entry(n.to_lowercase()).and_modify(|v| *v += 1).or_insert(1);
+        if *q > 1 {
+            format!("{n} {q}")
+        } else {
+            n
         }
-        let name = file_safe(&s.title);
-        for (i, (_, l)) in sets.iter().enumerate() {
-            let d = if i > 0 {
-                format!("{name} {}", i + 1)
+    };
+    for (i, (mut s, l)) in parts.into_iter().enumerate() {
+        if k == Kind::Own {
+            let n = free(file_safe(&s.title));
+            z.add(&format!("{n}.txt"), text(&s, l).as_bytes())?;
+            continue;
+        }
+        let b = st.audio(&s).map_err(|e| format!("{}: {e}", s.title))?;
+        let e = sound_ext(&b);
+        let (b, e) = if matches!(e, "mp3" | "ogg") || (e == "wav" && k == Kind::Etterna) {
+            (b, e)
+        } else {
+            (wav(b).map_err(|e| format!("{}: {e}", s.title))?, "wav")
+        };
+        // Etterna has a folder for each, the others share one
+        let end = if i > 0 && k != Kind::Etterna {
+            format!(" {}", i + 1)
+        } else {
+            String::new()
+        };
+        let audio = format!("audio{end}.{e}");
+        let d = st.song_dir(&s.id);
+        let pic = |f: &str, n: &str| {
+            fs::read(d.join(f))
+                .ok()
+                .map(|b| (format!("{n}{end}.{}", crate::art::ext(&b)), b))
+        };
+        let (back, card) = (pic("back", "bg"), pic("card", "banner"));
+        let (bn, cn) = (back.as_ref().map_or("", |x| &x.0), card.as_ref().map_or("", |x| &x.0));
+        if k == Kind::Etterna {
+            let mut sets: Vec<(Vec<Tempo>, Vec<&Chart>)> = vec![];
+            for c in &l {
+                let t = s.tempo_of(c);
+                match sets.iter_mut().find(|x| x.0 == t) {
+                    Some(x) => x.1.push(c),
+                    None => sets.push((t.to_vec(), vec![c])),
+                }
+            }
+            let folder = if pack {
+                file_safe(&big)
             } else {
-                name.clone()
+                "Featherkey".to_string()
             };
-            z.add(
-                &format!("Featherkey/{d}/{d}.sm"),
-                with_art(k, to_sm(s, l, &audio), bn, cn).as_bytes(),
-            )?;
-            for (n, b) in back.iter().chain(&card) {
-                z.add(&format!("Featherkey/{d}/{n}"), b)?
+            for (_, l) in &sets {
+                let d = free(file_safe(&s.title));
+                z.add(
+                    &format!("{folder}/{d}/{d}.sm"),
+                    with_art(k, to_sm(&s, l, &audio), bn, cn).as_bytes(),
+                )?;
+                for (n, b) in back.iter().chain(&card) {
+                    z.add(&format!("{folder}/{d}/{n}"), b)?
+                }
+                z.add(&format!("{folder}/{d}/{audio}"), &b)?
             }
-            z.add(&format!("Featherkey/{d}/{audio}"), &b)?
+            continue;
         }
-    } else {
-        for c in l {
+        // these games put them together by their title
+        if !s.original_title.is_empty() && s.original_title == big {
+            s.title = big.clone()
+        }
+        for c in &l {
             let x = if k == Kind::Osu { "osu" } else { "qua" };
-            let n = format!(
-                "{} [{}]",
-                file_safe(&if s.artist.is_empty() {
-                    s.title.clone()
-                } else {
-                    format!("{} - {}", s.artist, s.title)
-                }),
-                file_safe(&chart_name(c))
-            );
-            let q = seen.entry(n.clone()).and_modify(|v| *v += 1).or_insert(1);
-            let f = if *q > 1 {
-                format!("{n} {q}.{x}")
+            let name = if s.artist.is_empty() {
+                s.title.clone()
             } else {
-                format!("{n}.{x}")
+                format!("{} - {}", s.artist, s.title)
             };
-            z.add(
-                &f,
-                with_art(
-                    k,
-                    if k == Kind::Osu {
-                        to_osu(s, c, &audio)
-                    } else {
-                        to_qua(s, c, &audio)
-                    },
-                    bn,
-                    "",
-                )
-                .as_bytes(),
-            )?
+            let n = free(format!("{} [{}]", file_safe(&name), file_safe(&chart_name(c))));
+            let t = if k == Kind::Osu {
+                to_osu(&s, c, &audio)
+            } else {
+                to_qua(&s, c, &audio)
+            };
+            z.add(&format!("{n}.{x}"), with_art(k, t, bn, "").as_bytes())?
         }
         z.add(&audio, &b)?;
         if let Some((n, b)) = &back {
@@ -490,11 +514,14 @@ pub fn export(st: &Store, s: &Song, charts: &[usize], k: Kind, to: &Path) -> Res
     }
     z.0.finish().map_err(|e| e.to_string())?;
     Ok(match k {
-        Kind::Osu => "Saved. Double-click the .osz to add it to osu!.",
-        Kind::Quaver => "Saved. Double-click the .qp, or drag it onto Quaver.",
-        _ => "Saved. Unzip it and put the Featherkey folder in Etterna's Songs folder.",
-    }
-    .into())
+        Kind::Osu => "Saved. Double-click the .osz to add it to osu!.".into(),
+        Kind::Quaver => "Saved. Double-click the .qp, or drag it onto Quaver.".into(),
+        Kind::Etterna => format!(
+            "Saved. Unzip it and put the {} folder in Etterna's Songs folder.",
+            if pack { file_safe(&big) } else { "Featherkey".into() }
+        ),
+        Kind::Own => "Saved. Drop it on Featherkey to add it back.".into(),
+    })
 }
 
 #[derive(Clone, Copy)]

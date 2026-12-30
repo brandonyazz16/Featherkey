@@ -88,6 +88,7 @@ fn every_difficulty_keeps_its_own_song() {
     assert_eq!(titles, ["Another", "First", "Second", "Third"]);
     assert_eq!(s.take(&[file], &mut |_| {}).unwrap(), "You already have that.");
     assert_eq!(s.songs.len() - had, 4);
+    all_of_it_comes_back(&s, had, &d);
     old_ones_are_sorted_out(&d.join("old"))
 }
 
@@ -216,4 +217,50 @@ fn names_of_sets() {
         names(&[&["Hard"], &["Hard 1.1x"], &["x1.25 Hard"]]),
         ["Song", "Song 1.1x", "Song 1.25x"]
     );
+}
+
+/// Everything goes out in one file and is the same when it comes back.
+fn all_of_it_comes_back(s: &Store, had: usize, d: &std::path::Path) {
+    use featherkey::export::{export_all, Kind};
+    let all: Vec<(&featherkey::chart::Song, Vec<usize>)> = s.songs[had..]
+        .iter()
+        .map(|x| (x, (0..x.charts.len()).collect()))
+        .collect();
+    let list = |s: &Store, from: usize, big: bool| -> Vec<String> {
+        let mut l = vec![];
+        for x in &s.songs[from..] {
+            let sound = std::fs::read(x.audio.as_ref().unwrap()).unwrap()[0];
+            for c in &x.charts {
+                let name = c.name.trim_start_matches("4K ");
+                let big = if big { s.big_title(x) } else { "" };
+                l.push(format!("{big} {name} {sound} {:.3}", c.notes[0].time))
+            }
+        }
+        l.sort();
+        l
+    };
+    for k in [Kind::Osu, Kind::Quaver, Kind::Etterna] {
+        let f = d.join(format!("Dan.{}", k.ext()));
+        println!("{}", export_all(s, &all, k, &f).unwrap());
+        std::env::set_var("FEATHERKEY_HOME", d.join(format!("back {k:?}")));
+        let mut t = Store::open();
+        let n = t.songs.len();
+        println!("{k:?}: {}", t.take(&[f], &mut |_| {}).unwrap());
+        // Etterna can't have several songs as one, so there it is a pack
+        let one = k != Kind::Etterna;
+        assert_eq!(list(&t, n, one), list(s, had, one), "{k:?}");
+        if !one {
+            assert!(t.songs[n..].iter().all(|x| t.folder_of(x) == "Dan"))
+        }
+    }
+    let f = d.join("Dan.zip");
+    export_all(s, &all, Kind::Own, &f).unwrap();
+    let z = zip::ZipArchive::new(std::fs::File::open(&f).unwrap()).unwrap();
+    assert_eq!(z.len(), 4);
+    std::env::set_var("FEATHERKEY_HOME", d.join("home"));
+    let mut t = Store::open();
+    let i = t.songs.iter().position(|x| x.title == "Third").unwrap();
+    t.songs[i].charts[0].notes.truncate(5);
+    println!("own: {}", t.take(&[f], &mut |_| {}).unwrap());
+    assert_eq!(t.songs[i].charts.len(), 2)
 }
