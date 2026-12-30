@@ -27,6 +27,7 @@ pub mod input;
 
 pub mod msd;
 
+pub mod perf;
 pub mod player;
 pub mod rating;
 pub mod replay;

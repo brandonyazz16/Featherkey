@@ -1,5 +1,6 @@
 //! Drawing. Everything on screen is one kind of thing, a rectangle with a shape or a letter in it, sent to the
 //! graphics card in a single batch.
+use crate::perf::Watch;
 use crate::skin::Image;
 use std::{collections::HashMap, sync::Arc};
 use wgpu::util::DeviceExt;
@@ -713,6 +714,12 @@ pub struct Gfx {
     pub api: String,
     shot: Option<String>,
     can_shot: bool,
+    /// Only while the performance log is on.
+    pub watch: Option<Watch>,
+    /// How long the last frame waited for the graphics card or the screen.
+    pub waited: f64,
+    /// How long the graphics card took, when a new answer came in.
+    pub card: Option<f64>,
 }
 
 impl Gfx {
@@ -752,6 +759,8 @@ impl Gfx {
         .map_err(|e| format!("No graphics card found: {e}"))?;
         let (device, queue) = pollster::block_on(ad.request_device(&wgpu::DeviceDescriptor {
             memory_hints: wgpu::MemoryHints::Performance,
+            // to measure how long it works, for the performance log
+            required_features: ad.features() & wgpu::Features::TIMESTAMP_QUERY,
             ..Default::default()
         }))
         .map_err(|e| format!("Graphics card refused: {e}"))?;
@@ -944,6 +953,9 @@ impl Gfx {
             api: format!("{:?}", info.backend),
             shot: None,
             can_shot,
+            watch: None,
+            waited: 0.,
+            card: None,
         })
     }
 
@@ -1067,7 +1079,16 @@ impl Gfx {
         p.cut()
     }
 
+    /// Starts or stops timing the graphics card.
+    pub fn time(&mut self, on: bool) {
+        if on != self.watch.is_some() {
+            self.watch = on.then(|| Watch::new(&self.device, &self.queue)).flatten()
+        }
+    }
+
     pub fn end(&mut self) {
+        self.waited = 0.;
+        self.card = None;
         // a few pictures each frame, so a new skin doesn't hold up the screen
         let start = std::time::Instant::now();
         while let Some((id, i)) = self.pen.fresh.pop_front() {
@@ -1104,6 +1125,7 @@ impl Gfx {
                 },
             )
         }
+        let asked = std::time::Instant::now();
         let frame = match self.surface.get_current_texture() {
             Ok(f) => f,
             Err(wgpu::SurfaceError::Timeout) => return,
@@ -1112,6 +1134,7 @@ impl Gfx {
                 return;
             }
         };
+        self.waited = asked.elapsed().as_secs_f64();
         let n = self.pen.quads.len();
         if n > self.room {
             self.room = n.next_power_of_two();
@@ -1139,6 +1162,7 @@ impl Gfx {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: self.watch.as_ref().map(|w| w.writes()),
                 ..Default::default()
             });
             p.set_pipeline(&self.pipe);
@@ -1187,8 +1211,18 @@ impl Gfx {
             );
             (path, b, row)
         });
+        let timed = self.watch.as_ref().and_then(|w| w.ask(&mut enc));
         self.queue.submit([enc.finish()]);
+        let asked = std::time::Instant::now();
         frame.present();
+        self.waited += asked.elapsed().as_secs_f64();
+        if let Some(w) = &self.watch {
+            if let Some(i) = timed {
+                w.sent(i)
+            }
+            let _ = self.device.poll(wgpu::PollType::Poll);
+            self.card = w.answer()
+        }
         for id in self.pen.gone.drain(..) {
             self.plates.remove(&id);
         }

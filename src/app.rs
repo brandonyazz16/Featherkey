@@ -7,6 +7,7 @@ use crate::{
     gfx::*,
     input::{self, Input},
     msd,
+    perf::{self, Parts, Perf},
     player::SKILLS,
     rating,
     replay::{Act, Replay},
@@ -195,6 +196,10 @@ struct Core {
     minimized: bool,
     next: Instant,
     meter: Meter,
+    perf: Perf,
+    parts: Parts,
+    /// Counts the songs started, so each has its own report.
+    tries: u32,
     codes: Vec<u16>,
     pcm: Option<Arc<Pcm>>,
     load: u64,
@@ -411,6 +416,9 @@ impl Core {
             minimized: false,
             next: now,
             meter: Meter::default(),
+            perf: Perf::default(),
+            parts: Parts::default(),
+            tries: 0,
             codes: vec![],
             pcm: None,
             load: 0,
@@ -1431,6 +1439,7 @@ impl Core {
         self.audio.play(p, -2. * rate / (rate / sp), sp, 0., 0.);
         while self.input.keys.try_recv().is_ok() {}
         self.scene = Scene::Play;
+        self.tries += 1;
         self.popup = Popup::None;
         self.preview = false;
         self.meter = Meter::default();
@@ -1608,6 +1617,7 @@ impl Core {
                 }
                 if k.down {
                     if !r.down[c] {
+                        self.perf.key(w);
                         self.meter.key_sum += w;
                         self.meter.key_n += 1;
                         self.meter.key_worst = self.meter.key_worst.max(w)
@@ -1710,6 +1720,83 @@ impl Core {
         if search {
             self.layout();
             self.centre()
+        }
+    }
+
+    fn perf_file(&self) -> PathBuf {
+        self.st().dir.join("performance.txt")
+    }
+
+    /// Finishes the performance report and waits until it is written.
+    fn end_log(&mut self) {
+        if self.store.is_some() {
+            if let Some(writing) = self.perf.close(self.perf_file()) {
+                let _ = writing.join();
+            }
+        }
+    }
+
+    /// Tells the performance log about the frame before this one.
+    fn log_frame(&mut self, g: &mut Gfx, now: Instant, limit: f64) {
+        let on = self.store.as_ref().map_or(false, |s| s.settings.perf);
+        g.time(on);
+        if !on {
+            return;
+        }
+        let key = match self.scene {
+            Scene::Play | Scene::Pause => (1, self.tries),
+            Scene::Menu | Scene::Done => (0, 0),
+            Scene::Edit | Scene::Compose => (2, 0),
+        };
+        if self.perf.is_new(key) {
+            self.perf.close(self.perf_file());
+            let section = self.section(g, key.0);
+            self.perf.open(key, section)
+        }
+        if self.scene == Scene::Pause || !self.focused {
+            return self.perf.skip();
+        }
+        let at = self.run.as_ref().filter(|_| key.0 == 1).map(|r| r.now);
+        let parts = Parts { limit, ..self.parts };
+        self.perf.frame(now, parts, at, g.card.take())
+    }
+
+    fn section(&self, g: &Gfx, kind: u8) -> perf::Section {
+        let (st, v) = (self.st(), &self.cfg().video);
+        let name = match kind {
+            1 => {
+                let s = &st.songs[self.song];
+                let speed = self.run.as_ref().map_or(1., |r| r.rate);
+                format!("{}, {}, {speed:.2}x", s.title, s.charts[self.pick()].name)
+            }
+            2 => "Editor".into(),
+            _ => "Menu".into(),
+        };
+        let size = self.win.inner_size();
+        let hz = self.win.current_monitor().and_then(|m| m.refresh_rate_millihertz());
+        let cap = if kind == 1 { v.cap } else { v.menu_cap.max(v.cap) };
+        perf::Section {
+            name,
+            about: vec![
+                format!("{} Featherkey {}", perf::date(), env!("CARGO_PKG_VERSION"))
+                    .trim()
+                    .into(),
+                format!("{}, {}, {}", perf::processor(), g.name, g.api),
+                format!(
+                    "{}x{}, {}{}",
+                    size.width,
+                    size.height,
+                    hz.map_or(String::new(), |hz| format!("{:.0} Hz, ", hz as f64 / 1000.)),
+                    match (v.sync, cap) {
+                        (Sync::VSync, _) => "VSync".into(),
+                        (_, 0) => "unlimited".into(),
+                        _ => format!("limit {cap}"),
+                    }
+                ),
+            ],
+            vsync: v.sync == Sync::VSync,
+            threads: perf::threads(),
+            ..Default::default()
         }
     }
 
@@ -2048,7 +2135,9 @@ impl Core {
                 if let Some(p) = rfd::FileDialog::new()
                     .add_filter(
                         "Songs, skins and backups",
-                        &["osz", "qp", "osk", "qs", "zip", "7z", "osu", "qua", "sm", "ssc"],
+                        &[
+                            "osz", "qp", "osk", "qs", "zip", "smzip", "7z", "osu", "qua", "sm", "ssc",
+                        ],
                     )
                     .pick_files()
                 {
@@ -4595,6 +4684,22 @@ impl Core {
                             self.set().video.fps = !v.fps;
                             self.save()
                         }
+                        yy += 58.;
+                        if self.ui.toggle(
+                            p,
+                            ix,
+                            yy,
+                            iw,
+                            "Log performance",
+                            "How each song ran and what held it back",
+                            s.perf,
+                        ) {
+                            if s.perf {
+                                self.end_log()
+                            }
+                            self.set().perf = !s.perf;
+                            self.save()
+                        }
                         yy += 60.;
                         let q = (iw - 16.) / 3.;
                         if self.ui.button(p, ix, yy, q, 42., "Change log", false) {
@@ -4628,7 +4733,22 @@ impl Core {
                             }
                         }
                         yy += 50.;
-                        let look = self.ui.button(p, ix, yy, 190., 42., "Check for updates", false);
+                        let q = (iw - 8.) / 2.;
+                        if self.ui.button(p, ix, yy, q, 42., "Performance log", false) {
+                            self.end_log();
+                            let t = std::fs::read_to_string(self.perf_file()).unwrap_or_default();
+                            self.log = Some((
+                                "Performance log".into(),
+                                if t.trim().is_empty() {
+                                    vec!["Nothing yet. Turn on Log performance and play a song.".into()]
+                                } else {
+                                    t.lines().map(String::from).collect()
+                                },
+                            ));
+                            self.scroll_to = 0.;
+                            self.scroll = 0.
+                        }
+                        let look = self.ui.button(p, ix + q + 8., yy, q, 42., "Check for updates", false);
                         p.text_in(&self.checked, ix, yy + 60., iw, 15.5, false, SOFT);
                         if look && self.checked != "Looking" {
                             self.checked = "Looking".into();
@@ -5284,10 +5404,12 @@ impl App {
             return;
         };
         if c.minimized {
+            c.perf.skip();
             std::thread::sleep(Duration::from_millis(30));
             c.news();
             return;
         }
+        let free = Instant::now();
         // waiting for the next frame when a limit is set: sleep most of it, then watch the clock
         let cap = if !c.focused {
             60
@@ -5334,8 +5456,11 @@ impl App {
             c.ui.y *= old / zoom;
             g.pen.zoom = zoom
         }
+        let begun = Instant::now();
+        c.log_frame(g, begun, if cap > 0 { perf::between(free, begun) } else { 0. });
         g.begin();
         c.draw(&mut g.pen);
+        let drawn = Instant::now();
         if let Some((_, f)) = c.shot.take() {
             g.save_shot(f)
         }
@@ -5345,6 +5470,12 @@ impl App {
             c.win.set_cursor_visible(see)
         }
         g.end();
+        c.parts = Parts {
+            game: perf::between(begun, drawn),
+            send: (drawn.elapsed().as_secs_f64() - g.waited).max(0.),
+            wait: g.waited,
+            limit: 0.,
+        };
         if c.screen {
             self.window_mode()
         }
@@ -5356,13 +5487,19 @@ impl ApplicationHandler for App {
         if self.core.is_some() || self.broken.is_some() {
             return;
         }
-        let win = match el.create_window(
-            Window::default_attributes()
-                .with_title("Featherkey")
-                .with_window_icon(Icon_::from_rgba(include_bytes!("../assets/icon.rgba").to_vec(), 64, 64).ok())
-                .with_inner_size(LogicalSize::new(1280, 800))
-                .with_min_inner_size(LogicalSize::new(760, 520)),
-        ) {
+        let icon = Icon_::from_rgba(include_bytes!("../assets/icon.rgba").to_vec(), 64, 64).ok();
+        let look = Window::default_attributes()
+            .with_title("Featherkey")
+            .with_window_icon(icon.clone())
+            .with_inner_size(LogicalSize::new(1280, 800))
+            .with_min_inner_size(LogicalSize::new(760, 520));
+        // the taskbar has an icon of its own, and is given the ones in the .exe, which are drawn for every size
+        #[cfg(windows)]
+        let look = {
+            use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+            look.with_taskbar_icon(Icon_::from_resource(1, None).ok().or(icon))
+        };
+        let win = match el.create_window(look) {
             Ok(w) => Arc::new(w),
             Err(e) => {
                 self.broken = Some(e.to_string());
@@ -5545,6 +5682,12 @@ impl ApplicationHandler for App {
         if let Some(c) = self.core.as_ref().filter(|c| c.leave) {
             c.save_now();
             el.exit()
+        }
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if let Some(c) = &mut self.core {
+            c.end_log()
         }
     }
 }

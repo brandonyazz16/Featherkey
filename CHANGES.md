@@ -1,3 +1,8 @@
+## 1.0.28
+Dev tools can log performance: how fast each song ran, where the time went and what held it back.
+The taskbar shows Featherkey's icon.
+StepMania's .smzip packs can be added.
+
 ## 1.0.27
 Replay: watch any of your runs again, from its end screen or the menu. Runs from before this version are put together from their hits, so they aren't exact.
 The menu shows what a 4K chart is hard at: stream, jumpstream, handstream, stamina, jackspeed, chordjack and technical, like Etterna.
