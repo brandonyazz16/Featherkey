@@ -228,43 +228,67 @@ fn osu_windows(od: f64) -> [f64; 5] {
     ]
 }
 
-pub fn osu_note(offset: f64, od: f64) -> f64 {
+/// What osu! gives for each of its judgments: MAX, 300, 200, 100, 50 and a miss.
+pub const OSU_VALUES: [f64; 6] = [300., 300., 200., 100., 50., 0.];
+pub const OSU_NAMES: [&str; 6] = ["MAX", "300", "200", "100", "50", "Miss"];
+
+/// osu!'s windows in seconds, for the graph.
+pub fn osu_limits(od: f64) -> [f64; 5] {
+    let mut l = osu_windows(od);
+    l[1] = l[1].max(l[0]);
+    l.map(|x| x / 1000.)
+}
+
+/// Which of osu!'s judgments a note gets. A 50 only exists for early hits.
+pub fn osu_note(offset: f64, od: f64) -> usize {
     let (error_ms, windows) = ((offset.abs() * 1000.).round(), osu_windows(od));
-    if error_ms <= windows[1].max(windows[0]) {
-        300.
+    if error_ms <= windows[0] {
+        0
+    } else if error_ms <= windows[1] {
+        1
     } else if error_ms <= windows[2] {
-        200.
+        2
     } else if error_ms <= windows[3] {
-        100.
+        3
     } else if error_ms <= windows[4] && offset < 0. {
-        50.
+        4
     } else {
-        0.
+        5
     }
 }
 
-/// A hold in osu! gets one judgement, from the press and the release together.
-pub fn osu_hold(head: f64, tail: f64, od: f64) -> f64 {
+/// A hold in osu! gets one judgment, from the press and the release together.
+pub fn osu_hold(head: f64, tail: f64, od: f64) -> usize {
     let (head_ms, tail_ms, windows) = (
         (head.abs() * 1000.).round(),
         (tail.abs() * 1000.).round(),
         osu_windows(od),
     );
     if tail < 0. && tail_ms > windows[4] {
-        return 0.;
+        return 5;
     }
     let both = head_ms + tail_ms;
-    if (head_ms <= windows[0] * 1.2 && both <= windows[0] * 2.4)
-        || (head_ms <= windows[1] * 1.1 && both <= windows[1] * 2.2)
-    {
-        300.
+    if head_ms <= windows[0] * 1.2 && both <= windows[0] * 2.4 {
+        0
+    } else if head_ms <= windows[1] * 1.1 && both <= windows[1] * 2.2 {
+        1
     } else if head_ms <= windows[2] && both <= windows[2] * 2. {
-        200.
+        2
     } else if head_ms <= windows[3] && both <= windows[3] * 2. {
-        100.
+        3
     } else {
-        50.
+        4
     }
+}
+
+/// osu!'s accuracy, from how often you got each judgment.
+pub fn osu_percent(counts: &[u32; 6]) -> f64 {
+    let all: u32 = counts.iter().sum();
+    if all == 0 {
+        return 100.;
+    }
+    let got: f64 = OSU_VALUES.iter().zip(counts).map(|(v, n)| v * *n as f64).sum();
+    (got / (all as f64 * 300.) * 100.).clamp(0., 100.)
 }
 
 pub fn osu_grade(p: f64) -> &'static str {
@@ -289,9 +313,11 @@ pub struct Run {
     pub osu_on: bool,
     /// Overall difficulty, only for osu! accuracy.
     pub od: f64,
-    osu_pts: f64,
-    osu_n: u32,
-    /// How the start of the hold in each lane was hit, for osu! accuracy.
+    /// The same run in osu!'s judgments.
+    pub osu_counts: [u32; 6],
+    osu_last: Option<usize>,
+    /// How the start of the hold in each lane was hit, for osu! accuracy: how far off, or its judgment without timed
+    /// releases.
     grip: Vec<f64>,
     /// Every note, one list per lane, in order.
     pub lanes: Vec<Vec<Live>>,
@@ -442,8 +468,8 @@ impl Run {
         Run {
             osu_on: false,
             od: extra.od.unwrap_or(8.),
-            osu_pts: 0.,
-            osu_n: 0,
+            osu_counts: [0; 6],
+            osu_last: None,
             grip: vec![0.; k],
             head: vec![0; k],
             down: vec![false; k],
@@ -503,16 +529,30 @@ impl Run {
     }
 
     pub fn osu(&self) -> f64 {
-        if self.osu_n == 0 {
-            100.
+        osu_percent(&self.osu_counts)
+    }
+
+    fn osu_add(&mut self, judgment: usize) {
+        self.osu_counts[judgment] += 1;
+        self.osu_last = Some(judgment)
+    }
+
+    /// What the player sees: the names, how often each was hit, and the last one. In osu!'s terms with osu! accuracy.
+    pub fn seen(&self) -> (&'static [&'static str; 6], &[u32; 6], Option<usize>) {
+        if self.osu_on {
+            (&OSU_NAMES, &self.osu_counts, self.osu_last)
         } else {
-            (self.osu_pts / (self.osu_n as f64 * 300.) * 100.).clamp(0., 100.)
+            (&NAMES, &self.counts, self.last)
         }
     }
 
-    fn osu_add(&mut self, v: f64) {
-        self.osu_pts += v;
-        self.osu_n += 1
+    /// The windows that go with it.
+    pub fn seen_limits(&self) -> [f64; 5] {
+        if self.osu_on {
+            osu_limits(self.od)
+        } else {
+            self.windows.limits
+        }
     }
 
     pub fn wife(&self) -> f64 {
@@ -639,12 +679,13 @@ impl Run {
         let offset = (now - self.lanes[column][index].time) / self.rate;
         let judgment = self.windows.grade(offset);
         self.score(judgment, offset, now, false);
+        let osu = osu_note(offset, self.od);
         if self.timed_releases && self.lanes[column][index].end > 0. {
-            self.grip[column] = offset
+            self.grip[column] = offset;
+            self.osu_last = Some(osu)
         } else {
-            let value = osu_note(offset, self.od);
-            self.osu_add(value);
-            self.grip[column] = value
+            self.osu_add(osu);
+            self.grip[column] = osu as f64
         }
         let note = &mut self.lanes[column][index];
         note.state = if note.end > 0. { State::Holding } else { State::Done };
@@ -674,7 +715,7 @@ impl Run {
             self.lanes[column][index].state = State::Dropped;
             self.drop_hold();
             self.score(5, 0., now, true);
-            self.osu_add(0.);
+            self.osu_add(5);
             return;
         }
         let judgment = self.windows.grade(offset);
@@ -725,7 +766,7 @@ impl Run {
                 if note.state == State::Waiting && (now - note.time) / self.rate > self.windows.limits[4] {
                     self.lanes[column][index].state = State::Missed;
                     self.score(5, 0., now, false);
-                    self.osu_add(0.);
+                    self.osu_add(5);
                     if note.end > 0. {
                         self.drop_hold();
                         if self.timed_releases {
@@ -761,11 +802,14 @@ impl Run {
                             self.drop_hold();
                             if self.timed_releases {
                                 self.score(5, 0., now, true);
-                                self.osu_add(0.)
+                                self.osu_add(5)
                             } else {
                                 self.points -= 4.5;
                                 self.combo = 0;
-                                self.osu_pts -= self.grip[column]
+                                // what the press got doesn't stand
+                                let was = self.grip[column] as usize;
+                                self.osu_counts[was] = self.osu_counts[was].saturating_sub(1);
+                                self.osu_add(5)
                             }
                         }
                     } // a quarter second to grab it again
@@ -838,8 +882,8 @@ impl Run {
         self.hold_fx.fill(false);
         self.counts = [0; 6];
         self.points = 0.;
-        self.osu_pts = 0.;
-        self.osu_n = 0;
+        self.osu_counts = [0; 6];
+        self.osu_last = None;
         self.judged = 0;
         self.combo = 0;
         self.hits.clear();

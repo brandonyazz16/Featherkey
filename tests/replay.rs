@@ -133,13 +133,22 @@ fn it_goes_the_same_way() {
                 run.counts, again.counts
             );
             assert_eq!((again.counts, again.drops), (run.counts, run.drops));
+            assert_eq!(again.osu_counts, run.osu_counts);
             assert!((again.wife() - run.wife()).abs() < 0.01);
         }
         let old = Record {
             keys: vec![],
             seed: 0,
-            ..saved
+            ..saved.clone()
         };
+        assert_eq!((saved.osu_counts, saved.od), (run.osu_counts, Some(run.od)));
+        // the menu shows osu!'s judgments for old runs by going through them again
+        let mut whole = new(Some(&saved));
+        Replay::finish(saved, &mut whole);
+        assert_eq!(whole.osu_counts, run.osu_counts);
+        let mut whole = new(Some(&old));
+        Replay::finish(old.clone(), &mut whole);
+        println!("  osu {:?} {:?}", run.osu_counts, whole.osu_counts);
         let again = watch(&old, 0.005);
         println!(
             "  without keys: {:?}, drops {} {}",

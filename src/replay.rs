@@ -94,6 +94,17 @@ impl Replay {
         self.seen = now
     }
 
+    /// Goes through a whole run at once.
+    pub fn finish(of: Record, run: &mut Run) {
+        let mut replay = Replay::new(of);
+        replay.rewind(run);
+        let mut now = run.now;
+        while !replay.over(run, now) {
+            replay.go(run, now);
+            now += 0.05
+        }
+    }
+
     pub fn over(&self, run: &Run, now: f64) -> bool {
         now > run.end + 1.2 * run.rate || self.of.failed.map_or(false, |t| now >= t)
     }

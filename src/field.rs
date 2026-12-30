@@ -259,7 +259,8 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
         }
     }
     p.straight();
-    if let Some(j) = r.last.or(f.edit.then_some(0)).filter(|_| look.judge.on) {
+    let (names, counts, last) = r.seen();
+    if let Some(j) = last.or(f.edit.then_some(0)).filter(|_| look.judge.on) {
         let mut age = (now - r.last_at) / r.rate;
         if f.edit {
             age = age.clamp(0., 0.25)
@@ -269,7 +270,7 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
             p.turned(x, y, look.judge.turn);
             let a = ((0.5 - age) * 5.).min(1.) as f32;
             if !skin.map_or(false, |q| verdict(p, q, j, age, x, y, s, h, a)) {
-                p.loud(NAMES[j], x, y, s, alpha(TONES[j], a), Align::Center)
+                p.loud(names[j], x, y, s, alpha(TONES[j], a), Align::Center)
             }
         }
     }
@@ -280,10 +281,11 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
         p.rect(x - s / 2. - 2., y - 5., s + 4., 10., alpha(BLACK, 0.7));
         p.rect(x - s / 2., y - 1., s, 2., grey(70));
         p.rect(x - 1., y - 10., 2., 20., WHITE);
+        let limits = r.seen_limits();
         for (d, t) in &r.errs {
             let a = 1. - (now - t) / 3.;
             if a > 0. {
-                let j = r.windows.limits.iter().position(|w| d.abs() <= *w).unwrap_or(4);
+                let j = limits.iter().position(|w| d.abs() <= *w).unwrap_or(4);
                 p.rect(
                     x + (*d / r.windows.limits[4]) as f32 * s / 2. - 1.5,
                     y - 9.,
@@ -309,10 +311,10 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
     if look.counts.on {
         let (x, y, s) = at("counts", &look.counts, 8.4, 8.6, 0.);
         p.turned(x, y, look.counts.turn);
-        for (i, n) in NAMES.iter().enumerate() {
+        for (i, n) in names.iter().enumerate() {
             let yy = y + (i as f32 - 2.5) * s * 1.45;
             p.loud(n, x - s * 4.1, yy, s, TONES[i], Align::Left);
-            p.loud(&r.counts[i].to_string(), x + s * 4.1, yy, s, TONES[i], Align::Right)
+            p.loud(&counts[i].to_string(), x + s * 4.1, yy, s, TONES[i], Align::Right)
         }
     }
     p.straight();
@@ -1396,18 +1398,26 @@ struct Grp {
     height: f32,
 }
 
+/// A run in the terms of the accuracy you picked: what the judgments are called, how many there were of each and where
+/// their windows end.
+pub struct Terms {
+    pub names: &'static [&'static str; 6],
+    pub counts: [u32; 6],
+    pub limits: [f64; 5],
+    pub osu: bool,
+}
+
 /// Every box is one hit window with its ms, zoomed to where your hits are.
-pub fn plot(p: &mut Pen, r: &Record, x: f32, y: f32, w: f32, h: f32) {
+pub fn plot(p: &mut Pen, r: &Record, terms: &Terms, x: f32, y: f32, w: f32, h: f32) {
     if w < 120. || h < 40. {
         return;
     }
-    let wn = r.windows;
-    let mut all: Vec<f64> = r
-        .hits
-        .iter()
-        .chain(&r.tails)
-        .filter_map(|x| x.1.map(f64::abs))
-        .collect();
+    let wn = terms.limits;
+    // Etterna's release windows are half as big again, so releases are drawn that much closer. osu! has no such thing
+    let far = if terms.osu { 1.5 } else { 1. };
+    let hits = r.hits.iter().filter_map(|x| x.1.map(f64::abs));
+    let tails = r.tails.iter().filter_map(|x| x.1.map(|d| d.abs() * far));
+    let mut all: Vec<f64> = hits.chain(tails).collect();
     all.sort_by(|a, b| a.total_cmp(b));
     let most = if all.is_empty() {
         wn[1]
@@ -1420,15 +1430,20 @@ pub fn plot(p: &mut Pen, r: &Record, x: f32, y: f32, w: f32, h: f32) {
     let shade = [76, 54, 39, 28, 19];
     for j in (0..5).rev() {
         let v = wn[j].min(top);
-        p.rect(x, yy(-v), pw, yy(v) - yy(-v), grey(shade[j]));
+        let late = !terms.osu || j < 4; // a late 50 doesn't exist in osu!
+        let end = if late { yy(v) } else { mid };
+        p.rect(x, yy(-v), pw, end - yy(-v), grey(shade[j]));
         if wn[j] < top {
             p.rect(x, yy(-v), pw + 5., 1., grey(138));
-            p.rect(x, yy(v) - 1., pw + 5., 1., grey(138))
+            if late {
+                p.rect(x, yy(v) - 1., pw + 5., 1., grey(138))
+            }
         }
     }
     p.rect(x, mid - 0.5, pw + 5., 1., grey(176));
-    for (l, dim) in [(&r.tails, 0.5), (&r.hits, 1.)] {
+    for (l, dim, far) in [(&r.tails, 0.5, far), (&r.hits, 1., 1.)] {
         for (t, d) in l {
+            let d = &d.map(|d| d * far);
             let xx = x + ((t / r.end).max(0.) as f32 * (pw - 6.)).min(pw - 4.) + 1.;
             match d {
                 None => p.rect(xx, y, 2., h, alpha(grey(160), 0.38 * dim)),
@@ -1470,17 +1485,19 @@ pub fn plot(p: &mut Pen, r: &Record, x: f32, y: f32, w: f32, h: f32) {
         let a = if j > 0 { wn[j - 1] } else { 0. };
         if a < top {
             for d in [-1., 1.] {
-                say(p, NAMES[j], yy(d * (a + wn[j].min(top)) / 2.), true)
+                let name = terms.names[if terms.osu && j == 4 && d > 0. { 5 } else { j }];
+                say(p, name, yy(d * (a + wn[j].min(top)) / 2.), true)
             }
         }
     }
 }
 
-pub fn counts(p: &mut Pen, c: &[u32; 6], x: f32, y: f32, w: f32, step: f32) {
+pub fn counts(p: &mut Pen, terms: &Terms, x: f32, y: f32, w: f32, step: f32) {
+    let c = &terms.counts;
     let top = c.iter().copied().max().unwrap_or(1).max(1) as f32;
     for i in 0..6 {
         let yy = y + i as f32 * step + step / 2.;
-        p.text(NAMES[i], x, yy, 16., false, WHITE, Align::Left);
+        p.text(terms.names[i], x, yy, 16., false, WHITE, Align::Left);
         p.round(
             x + 102.,
             yy - 7.,

@@ -96,7 +96,7 @@ fn osu_accuracy() {
                         },
                     );
                     let w = [16., 64. - 3. * od, 97. - 3. * od, 127. - 3. * od, 151. - 3. * od].map(|x: f64| x.floor());
-                    let mut pts = 0.;
+                    let (mut pts, mut rainbow) = (0., 0);
                     for n in &notes {
                         let miss = rnd() < 0.05;
                         let h = ((rnd() - 0.5) * 320.).trunc() + 0.2;
@@ -122,6 +122,7 @@ fn osu_accuracy() {
                         r.press(n.lane, n.time + h / 1000. * rate);
                         if n.end == 0. {
                             pts += one;
+                            rainbow += (e <= 16.) as u32;
                             r.update(n.time + 0.2 * rate);
                             r.release(n.lane, n.time + 0.2 * rate);
                             continue;
@@ -133,6 +134,7 @@ fn osu_accuracy() {
                                 r.update(n.time + 0.47 * rate)
                             } else {
                                 pts += one;
+                                rainbow += (e <= 16.) as u32;
                                 r.update(n.end + 0.01);
                                 r.release(n.lane, n.end + 0.02)
                             }
@@ -143,6 +145,7 @@ fn osu_accuracy() {
                         r.update(n.end + d.min(0.) / 1000. * rate);
                         r.release(n.lane, n.end + d / 1000. * rate);
                         let b = e + t;
+                        rainbow += (!(d < 0. && t > w[4]) && e <= 16. * 1.2 && b <= 16. * 2.4) as u32;
                         pts += if d < 0. && t > w[4] {
                             0.
                         } else if e <= 16. * 1.2 && b <= 16. * 2.4 || e <= w[1] * 1.1 && b <= w[1] * 2.2 {
@@ -162,6 +165,7 @@ fn osu_accuracy() {
                         "od {od} rel {rel} rate {rate} judge {judge}: {} should be {want}",
                         r.osu()
                     );
+                    assert_eq!((r.osu_counts[0], r.osu_counts.iter().sum::<u32>()), (rainbow, 400));
                     runs += 1;
                 }
             }

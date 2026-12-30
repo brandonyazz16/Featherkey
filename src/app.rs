@@ -325,6 +325,8 @@ struct Core {
     copied: Option<Instant>,
     /// What the run on the end screen is worth, and when it was played.
     worth: (f64, Option<f32>),
+    /// osu!'s judgments and overall difficulty for an old run, which doesn't have them, by its date.
+    osu_terms: Option<(f64, [u32; 6], f64)>,
     sure: Option<Instant>,
     shot: Option<(u32, String)>,
     script: Vec<String>,
@@ -540,6 +542,7 @@ impl Core {
             checked: String::new(),
             copied: None,
             worth: (0., None),
+            osu_terms: None,
             sure: None,
             shot: None,
             script,
@@ -2689,6 +2692,68 @@ impl Core {
         self.worth.1
     }
 
+    /// A run in the terms of the accuracy you picked. `here` means that it is one of the chart you are on.
+    fn terms(&mut self, r: &Record, here: bool) -> field::Terms {
+        if !self.cfg().osu_acc {
+            return field::Terms {
+                names: &NAMES,
+                counts: r.counts,
+                limits: r.windows,
+                osu: false,
+            };
+        }
+        let (counts, od) = match (r.od, self.osu_terms) {
+            (Some(od), _) => (r.osu_counts, od),
+            (_, Some((at, counts, od))) if at == r.at => (counts, od),
+            _ => {
+                let (counts, od) = self.old_terms(r, here);
+                self.osu_terms = Some((r.at, counts, od));
+                (counts, od)
+            }
+        };
+        field::Terms {
+            names: &OSU_NAMES,
+            counts,
+            limits: osu_limits(od),
+            osu: true,
+        }
+    }
+
+    /// Runs from before 1.0.31 are played through again to see what osu! would have given.
+    fn old_terms(&self, r: &Record, here: bool) -> ([u32; 6], f64) {
+        let st = self.st();
+        let song = &st.songs[self.song];
+        let chart = &song.charts[st.settings.pick];
+        if here && Replay::can(r) {
+            let extra = if r.mods.sv || r.mods.mines {
+                st.extras(song, chart)
+            } else {
+                Extras {
+                    od: Some(st.od(song, chart)),
+                    ..Default::default()
+                }
+            };
+            let mut run = Run::new(
+                song,
+                chart,
+                false,
+                r.rate,
+                r.judge,
+                r.timed_releases,
+                r.mods,
+                r.seed,
+                &extra,
+            );
+            Replay::finish(r.clone(), &mut run);
+            return (run.osu_counts, run.od);
+        }
+        let mut counts = [0; 6];
+        for (_, offset) in &r.hits {
+            counts[offset.map_or(5, |d| osu_note(d, 8.))] += 1
+        }
+        (counts, 8.)
+    }
+
     fn done_screen(&mut self, p: &mut Pen) {
         let (w, h) = (p.width(), p.height());
         p.rect(0., 0., w, h, BLACK);
@@ -2709,7 +2774,7 @@ impl Core {
             }
         });
         let worth = self.worth_of(&r, now.playable && !auto);
-        let osu = self.cfg().osu_acc;
+        let terms = self.terms(&r, now.playable);
         let bw = (w - 48.).min(1280.);
         let x = (w - bw) / 2.;
         // title, the run, buttons
@@ -2746,7 +2811,7 @@ impl Core {
         } else {
             self.message.clone()
         };
-        sheet(p, &r, now.keys, worth, &note, osu, 1., (x, y, bw, tall));
+        sheet(p, &r, &terms, now.keys, worth, &note, 1., (x, y, bw, tall));
         y += tall + 16.;
         // an old run was played with the offset from back then
         let fix = old.is_none() && !auto && r.hits.len() >= 20 && r.mean.abs() >= 0.003;
@@ -5059,17 +5124,21 @@ fn skill_row(p: &mut Pen, skills: &[f32; 8], glass: f32, (x, y, w, h): (f32, f32
 fn sheet(
     p: &mut Pen,
     r: &Record,
+    terms: &field::Terms,
     keys: usize,
     worth: Option<f32>,
     note: &str,
-    osu: bool,
     glass: f32,
     (x, y, w, h): (f32, f32, f32, f32),
 ) {
     let back = alpha(PANEL, glass);
     let soft = if glass < 1. { grey(200) } else { SOFT };
-    let shown = r.shown(osu);
-    let grade = if r.failed.is_some() { "F" } else { mark(shown, osu) };
+    let shown = r.shown(terms.osu);
+    let grade = if r.failed.is_some() {
+        "F"
+    } else {
+        mark(shown, terms.osu)
+    };
     // like Etterna, which only has it for 4 keys
     let score = match worth {
         Some(v) => format!("{v:.2}"),
@@ -5122,11 +5191,11 @@ fn sheet(
     let room = y + h - at;
     p.round(x, at, lw, room, 8., back);
     let edge = if h < 340. { 4. } else { 8. };
-    field::counts(p, &r.counts, x + pad, at + edge, lw - pad * 2., (room - edge * 2.) / 6.);
+    field::counts(p, terms, x + pad, at + edge, lw - pad * 2., (room - edge * 2.) / 6.);
     let (px, pw) = (x + lw + gap, w - lw - gap);
     let foot = if h < 340. { 30. } else { 44. };
     p.round(px, y, pw, h, 8., back);
-    field::plot(p, r, px + pad, y + pad, pw - pad - 6., h - pad - foot);
+    field::plot(p, r, terms, px + pad, y + pad, pw - pad - 6., h - pad - foot);
     p.text_in(note, px + pad, y + h - foot / 2., pw - pad * 2., 14.5, false, soft)
 }
 

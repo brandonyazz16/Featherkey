@@ -697,6 +697,9 @@ pub struct Record {
     pub judge: usize,
     pub timed_releases: bool,
     pub counts: [u32; 6],
+    /// The same in osu!'s judgments, and the overall difficulty they go by. Runs from before 1.0.31 have neither.
+    pub osu_counts: [u32; 6],
+    pub od: Option<f64>,
     pub best_combo: u32,
     pub drops: u32,
     pub mean: f64,
@@ -749,7 +752,9 @@ impl Record {
             .hits
             .iter()
             .chain(&self.tails)
-            .map(|x| x.1.map_or(0., |d| crate::game::osu_note(d, od)))
+            .map(|x| {
+                x.1.map_or(0., |d| crate::game::OSU_VALUES[crate::game::osu_note(d, od)])
+            })
             .collect();
         if l.is_empty() {
             return 0.;
@@ -775,6 +780,8 @@ impl Record {
             judge: r.judge,
             timed_releases: r.timed_releases,
             counts: r.counts,
+            osu_counts: r.osu_counts,
+            od: Some(r.od),
             best_combo: r.best_combo,
             drops: r.drops,
             mean,
@@ -818,6 +825,10 @@ impl Record {
             "tails": pack(&self.tails),
             "mods": m,
         });
+        if let Some(od) = self.od {
+            v["od"] = od.into();
+            v["osuCounts"] = json!(self.osu_counts)
+        }
         if let Some(f) = self.failed {
             v["failed"] = f.into()
         }
@@ -853,6 +864,7 @@ impl Record {
             tails: unpack(&v["tails"]),
             mods: s.mods,
             failed: v["failed"].as_f64(),
+            od: v["od"].as_f64(),
             keys: v["keys"]
                 .as_str()
                 .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
@@ -861,7 +873,8 @@ impl Record {
             ..Default::default()
         };
         for i in 0..6 {
-            r.counts[i] = v["counts"][i].as_u64().unwrap_or(0) as u32
+            r.counts[i] = v["counts"][i].as_u64().unwrap_or(0) as u32;
+            r.osu_counts[i] = v["osuCounts"][i].as_u64().unwrap_or(0) as u32
         }
         for i in 0..5 {
             r.windows[i] = v["win"][i].as_f64().unwrap_or(0.18)

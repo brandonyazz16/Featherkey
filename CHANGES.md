@@ -1,3 +1,6 @@
+## 1.0.31
+With osu! accuracy on, runs are counted in osu!'s judgments (MAX, 300, 200, 100, 50, Miss), and the graph shows osu!'s timing windows.
+
 ## 1.0.30
 The skin editor can switch between 4K, 5K, 6K and 7K, whatever song you are on.
 At 100% dim, or without a picture, the background while playing is black instead of dark gray.

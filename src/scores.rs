@@ -185,7 +185,8 @@ impl Core {
         }
         let keys = self.st().songs[self.song].charts[self.pick()].keys;
         let worth = self.worth_of(&r, true);
-        sheet(p, &r, keys, worth, &average(&r), osu, self.glass, (x, yy, w, hh));
+        let terms = self.terms(&r, true);
+        sheet(p, &r, &terms, keys, worth, &average(&r), self.glass, (x, yy, w, hh));
         if small && self.ui.button(p, x + w - 90., y, 90., 40., "Details", false) {
             let key = Store::key(&self.st().songs[self.song], self.pick());
             self.open_run(&Line::of(&key, &r))
