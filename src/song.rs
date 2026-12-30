@@ -81,8 +81,12 @@ pub struct Compose {
     pub tool: Tool,
     pub cursor: f64,
     pub playing: bool,
+    /// Pixels for a second.
     zoom: f64,
+    /// The space between notes, compared to playing.
     share: f64,
+    /// How big everything is drawn: lanes, notes and the space between them.
+    size: f64,
     rate: f64,
     tick: bool,
     metro: bool,
@@ -429,7 +433,7 @@ impl Compose {
     fn geo(&self, w: f32, h: f32) -> G {
         let k = self.keys;
         let wide = w - PANEL_W - MAP;
-        let lw = ((wide - 24.) / k as f32).min(72.);
+        let lw = Self::lane(wide, k) * self.size as f32;
         G {
             lanes: k,
             lane_width: lw,
@@ -438,6 +442,17 @@ impl Compose {
             radius: lw / 2. - 3.,
             height: h,
         }
+    }
+
+    /// How wide a lane is at 100%, with this much room.
+    fn lane(room: f32, keys: usize) -> f32 {
+        ((room - 24.) / keys as f32).min(72.)
+    }
+
+    /// How far it zooms in until the lanes fill the room. The time beside them still fits.
+    fn most(&self, w: f32) -> f64 {
+        let room = w - PANEL_W - MAP;
+        ((room - 170.) / self.keys as f32 / Self::lane(room, self.keys)).clamp(1., 4.) as f64
     }
 
     fn y(&self, t: f64, g: &G) -> f32 {
@@ -760,6 +775,9 @@ pub fn find_beat(p: &Pcm) -> (f64, f64) {
     (b, (f * 1e4).round() / 1e4)
 }
 
+/// The furthest the chart editor zooms out.
+const LEAST: f64 = 0.4;
+
 impl Core {
     fn game_zoom(&self, h: f32) -> f64 {
         let s = self.cfg();
@@ -822,6 +840,7 @@ impl Core {
             playing: false,
             zoom: 400.,
             share,
+            size: self.ed_size,
             rate: 1.,
             tick: true,
             metro: false,
@@ -1265,7 +1284,8 @@ impl Core {
         }
         let g = {
             let e = self.compose.as_mut().unwrap();
-            e.zoom = (gz * e.share).clamp(120., max);
+            e.size = e.size.clamp(LEAST, e.most(w));
+            e.zoom = (gz * e.share).clamp(120., max) * e.size;
             e.geo(w, h)
         };
         let (x, y) = (self.ui.x, self.ui.y);
@@ -1285,8 +1305,8 @@ impl Core {
                     s.speed = (s.speed + d).clamp(10., 45.)
                 } else if self.mods_down.0 {
                     let e = self.compose.as_mut().unwrap();
-                    e.share = ((e.zoom * if up { 1.1 } else { 1. / 1.1 }).clamp(120., max)) / gz;
-                    self.ed_zoom = e.share
+                    e.size = (e.size * if up { 1.1 } else { 1. / 1.1 }).clamp(LEAST, e.most(w));
+                    self.ed_size = e.size
                 } else {
                     let playing = self.compose.as_ref().unwrap().playing;
                     self.compose_stop(false);
@@ -1675,14 +1695,33 @@ impl Core {
             }
         }
         y += 52.;
-        let z = self.compose.as_ref().unwrap().zoom;
+        let (size, most) = {
+            let e = self.compose.as_ref().unwrap();
+            (e.size, e.most(p.width()))
+        };
+        if let Some(v) = self.ui.slider(
+            p,
+            74,
+            x,
+            y,
+            w,
+            "Zoom",
+            &format!("{:.0}%", size * 100.),
+            size,
+            (LEAST, most.max(1.01), 0.01),
+        ) {
+            self.compose.as_mut().unwrap().size = v;
+            self.ed_size = v
+        }
+        y += 52.;
+        let z = (gz * self.compose.as_ref().unwrap().share).clamp(120., max);
         if let Some(v) = self.ui.slider(
             p,
             73,
             x,
             y,
             w,
-            "Zoom",
+            "Note spacing",
             &format!("{:.0}%", z / gz * 100.),
             z,
             (120., max, 1.),
@@ -1693,7 +1732,7 @@ impl Core {
         y += 54.;
         if self
             .ui
-            .button(p, x, y, w, 36., "Zoom like in game", (z / gz - 1.).abs() < 0.005)
+            .button(p, x, y, w, 36., "Spacing like in game", (z / gz - 1.).abs() < 0.005)
         {
             self.compose.as_mut().unwrap().share = 1.;
             self.ed_zoom = 1.

@@ -1,3 +1,6 @@
+## 1.0.29
+Zooming in the chart editor makes everything bigger, not only the space between notes. That space has its own slider.
+
 ## 1.0.28
 Dev tools can log performance: how fast each song ran, where the time went and what held it back.
 The taskbar shows Featherkey's icon.
