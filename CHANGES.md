@@ -1,3 +1,8 @@
+## 1.0.33
+The menu no longer hitches the first time you go to a song, and does much less work every frame.
+Songs load several at once, with a loading screen while they do.
+Starred songs have a light gray end.
+
 ## 1.0.32
 Selecting a song goes to the hardest difficulty you should get through, going by your scores.
 Skins exported for osu! and Etterna can have all LNs at the same length. That, and lining up notes and receptors, can be switched while exporting.

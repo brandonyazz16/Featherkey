@@ -1139,7 +1139,7 @@ impl Store {
             ..Default::default()
         };
         self.keep_song(&mut s, Some(&b), &[]).map_err(|e| e.to_string())?;
-        self.songs.push(s);
+        self.songs.push(s.into());
         self.settings.song = title.clone();
         self.settings.pick = 0;
         self.opened = true;
@@ -1154,7 +1154,7 @@ impl Store {
             .iter()
             .position(|s| s.title == x.title)
             .ok_or(format!("Add the song {} first, then its charts.", x.title))?;
-        let mut home = self.songs[i].clone();
+        let mut home = Song::clone(&self.songs[i]);
         let mut n = 0;
         for mut c in x.charts {
             if c.notes.is_empty() || home.charts.iter().any(|q| q.keys == c.keys && q.notes == c.notes) {
@@ -1180,7 +1180,7 @@ impl Store {
         self.keep_song(&mut home, None, &[]).map_err(|e| e.to_string())?;
         self.settings.song = home.title.clone();
         self.settings.pick = home.charts.len() - n;
-        self.songs[i] = home;
+        self.songs[i] = home.into();
         Ok(format!("Added {} to {}.", many(n, "chart"), x.title))
     }
 
@@ -1438,7 +1438,7 @@ impl Store {
                 whole.entry(set.key.clone()).or_insert(id);
             }
             let mut home = match at {
-                Some(i) => self.songs[i].clone(),
+                Some(i) => Song::clone(&self.songs[i]),
                 None => {
                     let name = g.set.as_ref().map_or(&g.title, |x| &x.name).clone();
                     let t = self.free_title(&g.title, name, None);
@@ -1554,8 +1554,8 @@ impl Store {
             added_all += added;
             first = first.or(Some(home.title.clone()));
             match at {
-                Some(i) => self.songs[i] = home,
-                None => self.songs.push(home),
+                Some(i) => self.songs[i] = home.into(),
+                None => self.songs.push(home.into()),
             }
         }
         if let Some(t) = first {

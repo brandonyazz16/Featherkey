@@ -16,6 +16,7 @@ use crate::{
     ui::*,
 };
 use crossbeam_channel::{unbounded, Receiver, Sender};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -208,7 +209,10 @@ struct Core {
     message: String,
     busy: String,
     song: usize,
-    rows: Vec<Row>,
+    rows: Arc<Vec<Row>>,
+    facts: Facts,
+    /// The last big number, and the chart it is of.
+    big: Option<((usize, usize), (&'static str, String))>,
     shown: Vec<usize>,
     pos: f32,
     goal: f32,
@@ -389,6 +393,54 @@ fn when(ms: f64) -> String {
     }
 }
 
+/// The settings the right side of the menu goes by.
+struct Now {
+    pick: usize,
+    rate: f64,
+    mods: Mods,
+    back_menu: u32,
+    osu_acc: bool,
+}
+
+/// What has to be counted in the chart you are on. Counted once, not every frame.
+#[derive(Default)]
+struct Facts {
+    song: Option<Arc<crate::chart::Song>>,
+    pick: usize,
+    holds: usize,
+    chords: usize,
+    graph: Option<((f64, usize, f64), Arc<Vec<u32>>)>,
+}
+
+impl Facts {
+    /// A song that changed is another one here, because it can't change while this holds on to it.
+    fn know(&mut self, song: &Arc<crate::chart::Song>, pick: usize) {
+        if self.pick == pick && self.song.as_ref().map_or(false, |s| Arc::ptr_eq(s, song)) {
+            return;
+        }
+        let notes = &song.charts[pick].notes;
+        self.holds = notes.iter().filter(|n| n.end > 0.).count();
+        self.chords = notes.chunk_by(|a, b| a.time == b.time).filter(|l| l.len() > 1).count();
+        self.song = Some(song.clone());
+        self.pick = pick;
+        self.graph = None
+    }
+
+    /// Notes per second over the song, in `n` columns.
+    fn busy(&mut self, len: f64, n: usize, rate: f64) -> Arc<Vec<u32>> {
+        let to = (len, n, rate);
+        match &self.graph {
+            Some((of, l)) if *of == to => l.clone(),
+            _ => {
+                let l = self.song.as_ref().map(|s| s.charts[self.pick].busy(len, n, rate));
+                let l = Arc::new(l.unwrap_or_else(|| vec![0; n]));
+                self.graph = Some((to, l.clone()));
+                l
+            }
+        }
+    }
+}
+
 impl Core {
     fn new(win: Arc<Window>, store: Store, info: [String; 3]) -> Core {
         let audio = Audio::new(store.settings.volume as f32 / 100.);
@@ -435,7 +487,9 @@ impl Core {
             message: String::new(),
             busy: String::new(),
             song,
-            rows: vec![],
+            rows: Arc::default(),
+            facts: Facts::default(),
+            big: None,
             shown: vec![],
             pos: 0.,
             goal: 0.,
@@ -615,7 +669,10 @@ impl Core {
         if self.paused_at.is_some() {
             self.paused_at = Some(-1.)
         }
-        self.pcm = None;
+        // may be the last to hold it, see `Audio::play`
+        if let Some(old) = self.pcm.take() {
+            std::thread::spawn(move || drop(old));
+        }
         self.load += 1;
         self.loading = "Loading".into();
         self.load_at = Some(Instant::now() + Duration::from_millis(120))
@@ -959,7 +1016,7 @@ impl Core {
             }
             let mut l: Vec<&Vec<usize>> = w.rest.iter().filter(|u| w.home[u[0]] == p).collect();
             if !p.is_empty() {
-                l.sort_by_key(|u| low(w.st.big_title(&w.st.songs[u[0]])))
+                l.sort_by_cached_key(|u| low(w.st.big_title(&w.st.songs[u[0]])))
             }
             for u in l {
                 add(w, u, deep, seen, from, rows, shown, y)
@@ -978,12 +1035,12 @@ impl Core {
         }
         walk(&w, "", 0, true, None, &mut rows, &mut shown, &mut y);
         let old: HashSet<String> = self.rows.iter().map(|r| r.id.clone()).collect();
-        for r in &rows {
+        for r in rows.iter() {
             if !old.contains(&r.id) {
                 self.at.remove(&r.id);
             }
         }
-        self.rows = rows;
+        self.rows = Arc::new(rows);
         self.shown = shown;
         self.dirty = false;
         // what you can't see anymore isn't selected
@@ -2383,7 +2440,7 @@ impl Core {
             let _ = tx.send(News::Toast("Exporting".into()));
             let l: Vec<(&crate::chart::Song, Vec<usize>)> = songs
                 .iter()
-                .filter_map(|(id, c)| Some((st.songs.iter().find(|s| s.id == *id)?, c.clone())))
+                .filter_map(|(id, c)| Some((&**st.songs.iter().find(|s| s.id == *id)?, c.clone())))
                 .collect();
             let r = if l.len() == songs.len() {
                 export::export_all(&st, &l, k, &p)
@@ -2416,7 +2473,7 @@ impl Core {
                 let l: Vec<(&crate::chart::Song, Vec<usize>)> = ids
                     .iter()
                     .filter_map(|id| st.songs.iter().find(|s| s.id == *id))
-                    .map(|s| (s, (0..s.charts.len()).collect()))
+                    .map(|s| (&**s, (0..s.charts.len()).collect()))
                     .collect();
                 let end = if k == export::Kind::Own && l.len() > 1 {
                     "zip"
@@ -3172,7 +3229,7 @@ impl Core {
         if self.query.is_empty() && !self.typing {
             // songs that came as one count as one
             let st = self.st();
-            let part = |x: &&crate::chart::Song| st.whole(&x.id) != x.id;
+            let part = |x: &&Arc<crate::chart::Song>| st.whole(&x.id) != x.id;
             let n = (st.songs.len() - st.songs.iter().filter(part).count()).max(1);
             p.text(
                 &format!("Search {n} song{}", if n == 1 { "" } else { "s" }),
@@ -3320,7 +3377,7 @@ impl Core {
                 Align::Center,
             )
         }
-        for r in &rows {
+        for r in rows.iter() {
             let at = self.at.entry(r.id.clone()).or_insert(r.from.unwrap_or(r.y));
             *at += (r.y - *at) * ease;
             if (r.y - *at).abs() < 0.3 {
@@ -3431,6 +3488,10 @@ impl Core {
                     } else {
                         grey(38)
                     };
+                    // a starred song has a second bar under it, which sticks out at the end
+                    if !st.settings.starred.is_empty() && st.settings.starred.iter().any(|x| x == whole) {
+                        p.round(rx - 10., ry, w + 18., r.height, 6., grey(168))
+                    }
                     p.round(rx - 10., ry, w + 10., r.height, 6., back);
                     let (col, dim) = if lit { (BLACK, grey(80)) } else { (WHITE, soft) };
                     if picked {
@@ -3599,10 +3660,19 @@ impl Core {
             SOFT
         };
         let (x, w) = (x0 + 32., w0 - 56.);
-        let set = self.cfg().clone();
-        let st = self.st();
-        let s = st.songs[self.song].clone();
+        let set = {
+            let s = self.cfg();
+            Now {
+                pick: s.pick,
+                rate: s.rate,
+                mods: s.mods,
+                back_menu: s.back_menu,
+                osu_acc: s.osu_acc,
+            }
+        };
+        let s = self.st().songs[self.song].clone();
         let c = &s.charts[set.pick];
+        self.facts.know(&s, set.pick);
         let keys = c.keys;
         let bottom = y0 + h0 - 24.;
         let mut y = y0 + 28.;
@@ -3660,7 +3730,7 @@ impl Core {
             soft,
         );
         y += 38.;
-        let (kind, n) = self.hard(self.song, set.pick);
+        let (kind, n) = self.big_level(self.song, set.pick);
         p.text(&n, x, y + 28., 58., true, WHITE, Align::Left);
         let nw = p.text_width(&n, 58., true);
         if let Some(c) = self.card.filter(|_| set.back_menu > 0) {
@@ -3677,19 +3747,6 @@ impl Core {
             }
         }
         p.text(kind, x + nw + 10., y + 42., 16., false, WHITE, Align::Left);
-        let holds = c.notes.iter().filter(|n| n.end > 0.).count();
-        let mut chords = 0;
-        let mut i = 0;
-        while i < c.notes.len() {
-            let mut j = i;
-            while j < c.notes.len() && c.notes[j].time == c.notes[i].time {
-                j += 1
-            }
-            if j - i > 1 {
-                chords += 1
-            }
-            i = j
-        }
         let tight = h0 < 640.;
         let (sx, sy) = if tight {
             (x + nw + 160., y + 12.)
@@ -3700,8 +3757,8 @@ impl Core {
         let mut q = sx;
         for (t, v) in [
             ("Notes", c.notes.len().to_string()),
-            ("Holds", holds.to_string()),
-            ("Chords", chords.to_string()),
+            ("Holds", self.facts.holds.to_string()),
+            ("Chords", self.facts.chords.to_string()),
             ("NPS", format!("{:.1}", c.nps() * set.rate)),
         ] {
             p.text(t, q, sy, 14., false, soft, Align::Left);
@@ -3783,7 +3840,7 @@ impl Core {
         let th = if h0 < 560. { 52. } else { 92. };
         let ty = bottom - th;
         let bars = (w / 2.).floor().max(1.) as usize;
-        let a = c.busy(len, bars, set.rate);
+        let a = self.facts.busy(len, bars, set.rate);
         p.rect(x, ty, w, th, BLACK);
         let bw = w / bars as f32;
         let top = a.iter().copied().max().unwrap_or(0);
@@ -4107,27 +4164,31 @@ impl Core {
 
     /// The same number for the list. New ones are worked out beside the game, a few at a time, and are empty until then.
     fn level(&mut self, i: usize, c: usize) -> String {
-        let st = self.st();
-        let (s, rate) = (&st.songs[i], st.settings.rate);
-        let l = &s.charts[c];
-        let ett = st.settings.etterna && l.keys == 4;
         let k = self.hard_key(i, c);
         if self.hard.contains_key(&k) {
             return self.hard(i, c).1;
         }
         if self.working.len() < 2 && !self.working.contains(&k) {
-            let (notes, keys, tx) = (l.notes.clone(), l.keys, self.news.0.clone());
-            self.working.insert(k.clone());
-            std::thread::spawn(move || {
-                let v = if ett {
-                    msd::msd(&notes, rate)[0] as f64
-                } else {
-                    rating::stars(&notes, keys, rate)
-                };
-                let _ = tx.send(News::Hard(k, v));
-            });
+            self.work_out(i, c, k)
         }
         String::new()
+    }
+
+    /// Works out how hard a chart is beside the game.
+    fn work_out(&mut self, i: usize, c: usize, k: String) {
+        let st = self.st();
+        let (song, rate, tx) = (st.songs[i].clone(), st.settings.rate, self.news.0.clone());
+        let ett = st.settings.etterna && song.charts[c].keys == 4;
+        self.working.insert(k.clone());
+        std::thread::spawn(move || {
+            let l = &song.charts[c];
+            let v = if ett {
+                msd::msd(&l.notes, rate)[0] as f64
+            } else {
+                rating::stars(&l.notes, l.keys, rate)
+            };
+            let _ = tx.send(News::Hard(k, v));
+        });
     }
 
     /// The difficulty number of a chart: osu! stars, or Etterna's scale for 4K.
@@ -4156,6 +4217,21 @@ impl Core {
         }
     }
 
+    /// The big number of the chart you are on. The menu doesn't wait for it; the one before stays while only the speed
+    /// changed.
+    fn big_level(&mut self, i: usize, c: usize) -> (&'static str, String) {
+        let k = self.hard_key(i, c);
+        if self.hard.contains_key(&k) {
+            self.big = Some(((i, c), self.hard(i, c)));
+        } else if !self.working.contains(&k) {
+            self.work_out(i, c, k)
+        }
+        match &self.big {
+            Some((at, shown)) if *at == (i, c) => shown.clone(),
+            _ => ("", String::new()),
+        }
+    }
+
     /// What a 4K chart is hard at, in Etterna's numbers. Worked out beside the game the first time.
     fn chart_skills(&mut self, i: usize, c: usize) -> Option<[f32; 8]> {
         let st = self.st();
@@ -4167,10 +4243,10 @@ impl Core {
         if let Some(known) = self.skills.get(&k) {
             return *known;
         }
-        let (notes, tx) = (chart.notes.clone(), self.news.0.clone());
+        let (song, tx) = (st.songs[i].clone(), self.news.0.clone());
         self.skills.insert(k.clone(), None);
         std::thread::spawn(move || {
-            let _ = tx.send(News::Skills(k, msd::msd(&notes, rate)));
+            let _ = tx.send(News::Skills(k, msd::msd(&song.charts[c].notes, rate)));
         });
         None
     }
@@ -5296,7 +5372,10 @@ impl Core {
                     return;
                 }
                 ("shot", f) => self.shot = Some((0, f.into())),
-                ("quit", _) => std::process::exit(0),
+                ("quit", _) => {
+                    self.end_log();
+                    std::process::exit(0)
+                }
                 _ => {}
             }
             if self.store.is_none() {
@@ -5653,6 +5732,19 @@ struct App {
     gfx: Option<Gfx>,
     core: Option<Core>,
     broken: Option<String>,
+    opening: Option<Opening>,
+}
+
+/// Your songs and skins being read, before there is anything to show.
+struct Opening {
+    win: Arc<Window>,
+    info: [String; 3],
+    store: Receiver<Store>,
+    done: Arc<AtomicUsize>,
+    all: Arc<AtomicUsize>,
+    since: Instant,
+    /// Closed before it was done.
+    close: bool,
 }
 
 impl App {
@@ -5719,7 +5811,48 @@ impl App {
         c.save()
     }
 
+    /// The loading screen. Gives way to the menu once everything is read.
+    fn opening(&mut self) {
+        let (Some(g), Some(o)) = (&mut self.gfx, &mut self.opening) else {
+            return;
+        };
+        if let Ok(store) = o.store.recv_timeout(Duration::from_millis(8)) {
+            let mut c = Core::new(o.win.clone(), store, o.info.clone());
+            c.leave = o.close;
+            c.focused = c.win.has_focus();
+            self.core = Some(c);
+            self.opening = None;
+            return;
+        }
+        g.begin();
+        // not for a blink
+        if o.since.elapsed() > Duration::from_millis(150) {
+            let p = &mut g.pen;
+            let (w, h) = (p.width(), p.height());
+            let (done, all) = (o.done.load(Relaxed), o.all.load(Relaxed));
+            p.text("Featherkey", w / 2., h / 2. - 26., 34., true, WHITE, Align::Center);
+            p.rect(w / 2. - 130., h / 2. + 14., 260., 4., grey(38));
+            p.rect(
+                w / 2. - 130.,
+                h / 2. + 14.,
+                260. * done as f32 / all.max(1) as f32,
+                4.,
+                WHITE,
+            );
+            let what = if done < all {
+                format!("Loading songs, {done} of {all}")
+            } else {
+                "Loading".into()
+            };
+            p.text(&what, w / 2., h / 2. + 42., 16., false, SOFT, Align::Center)
+        }
+        g.end()
+    }
+
     fn frame(&mut self) {
+        if self.opening.is_some() {
+            return self.opening();
+        }
         let (Some(g), Some(c)) = (&mut self.gfx, &mut self.core) else {
             return;
         };
@@ -5804,7 +5937,7 @@ impl App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.core.is_some() || self.broken.is_some() {
+        if self.core.is_some() || self.opening.is_some() || self.broken.is_some() {
             return;
         }
         let icon = Icon_::from_rgba(include_bytes!("../assets/icon.rgba").to_vec(), 64, 64).ok();
@@ -5827,13 +5960,28 @@ impl ApplicationHandler for App {
                 return;
             }
         };
-        let store = Store::open();
+        let mut store = Store::start();
         match Gfx::new(win.clone(), store.settings.video.vulkan) {
             Ok(mut g) => {
                 g.sync(store.settings.video.sync);
                 let info = [g.name.clone(), g.api.clone(), g.mode()];
-                self.core = Some(Core::new(win, store, info));
-                self.gfx = Some(g)
+                g.pen.zoom = win.scale_factor() as f32 * store.settings.video.zoom as f32 / 100.;
+                self.gfx = Some(g);
+                let (tx, rx) = unbounded();
+                let (done, all) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+                self.opening = Some(Opening {
+                    win,
+                    info,
+                    store: rx,
+                    done: done.clone(),
+                    all: all.clone(),
+                    since: Instant::now(),
+                    close: false,
+                });
+                std::thread::spawn(move || {
+                    store.read_all(&done, &all);
+                    let _ = tx.send(store);
+                });
             }
             Err(e) => {
                 self.broken = Some(e);
@@ -5843,6 +5991,17 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
+        if let (Some(g), Some(o)) = (&mut self.gfx, &mut self.opening) {
+            match e {
+                WindowEvent::CloseRequested => {
+                    o.close = true;
+                    o.win.set_visible(false)
+                }
+                WindowEvent::Resized(s) => g.resize(s.width, s.height),
+                _ => {}
+            }
+            return;
+        }
         let (Some(g), Some(c)) = (&mut self.gfx, &mut self.core) else {
             return;
         };

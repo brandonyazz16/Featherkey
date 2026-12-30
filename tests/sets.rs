@@ -176,7 +176,7 @@ fn old_ones_are_sorted_out(home: &std::path::Path) {
         }
         let mut s = Store::open();
         let l = |s: &Store, f: &dyn Fn(&featherkey::chart::Song) -> String| -> Vec<String> {
-            let mut l: Vec<String> = s.songs[1..].iter().map(f).collect();
+            let mut l: Vec<String> = s.songs[1..].iter().map(|x| f(x)).collect();
             l.sort();
             l
         };
@@ -224,7 +224,7 @@ fn all_of_it_comes_back(s: &Store, had: usize, d: &std::path::Path) {
     use featherkey::export::{export_all, Kind};
     let all: Vec<(&featherkey::chart::Song, Vec<usize>)> = s.songs[had..]
         .iter()
-        .map(|x| (x, (0..x.charts.len()).collect()))
+        .map(|x| (&**x, (0..x.charts.len()).collect()))
         .collect();
     let list = |s: &Store, from: usize, big: bool| -> Vec<String> {
         let mut l = vec![];
@@ -260,7 +260,7 @@ fn all_of_it_comes_back(s: &Store, had: usize, d: &std::path::Path) {
     std::env::set_var("FEATHERKEY_HOME", d.join("home"));
     let mut t = Store::open();
     let i = t.songs.iter().position(|x| x.title == "Third").unwrap();
-    t.songs[i].charts[0].notes.truncate(5);
+    std::sync::Arc::make_mut(&mut t.songs[i]).charts[0].notes.truncate(5);
     println!("own: {}", t.take(&[f], &mut |_| {}).unwrap());
     assert_eq!(t.songs[i].charts.len(), 2)
 }

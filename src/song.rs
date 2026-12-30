@@ -813,7 +813,9 @@ impl Core {
             .collect();
         let share = self.ed_zoom;
         if at == s.charts.len() {
-            self.store.as_mut().unwrap().songs[i].charts.push(c.clone())
+            Arc::make_mut(&mut self.store.as_mut().unwrap().songs[i])
+                .charts
+                .push(c.clone())
         }
         self.set().pick = at;
         self.left_at = if self.scene == Scene::Menu {
@@ -870,7 +872,7 @@ impl Core {
         if self.pcm.is_none() {
             return;
         }
-        let s = &mut self.store.as_mut().unwrap().songs[i];
+        let s = Arc::make_mut(&mut self.store.as_mut().unwrap().songs[i]);
         let mut n = 1;
         let mut name = "New chart".to_string();
         while s.charts.iter().any(|q| q.keys == k && q.name == name) {
@@ -902,7 +904,7 @@ impl Core {
             .filter(|(i, _)| *i != e.song)
             .map(|(_, s)| s.title.clone())
             .collect();
-        let s = &mut st.songs[e.song];
+        let s = Arc::make_mut(&mut st.songs[e.song]);
         let c = &mut s.charts[e.chart];
         c.notes = e.notes.clone();
         if !e.names[0].trim().is_empty() {

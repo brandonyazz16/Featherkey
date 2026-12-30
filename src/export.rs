@@ -547,6 +547,7 @@ pub fn backup(st: &Store, w: Want, to: &Path, say: &mut dyn FnMut(String)) -> Re
         let mine: Vec<&Song> = st
             .songs
             .iter()
+            .map(|s| &**s)
             .filter(|s| s.charts.iter().any(|c| c.editable))
             .collect();
         for (i, s) in mine.iter().enumerate() {

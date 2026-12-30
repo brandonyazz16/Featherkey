@@ -434,7 +434,7 @@ impl Audio {
         let mut m = self.mix.lock();
         m.quiet = quiet * song.rate;
         m.pos = at * song.rate;
-        m.song = Some(song);
+        let old = m.song.replace(song);
         m.speed = speed;
         m.playing = true;
         m.serial += 1;
@@ -446,6 +446,8 @@ impl Audio {
         m.step = 1. / (fade.max(0.005) * m.output_rate as f32);
         self.serial = m.serial;
         drop(m);
+        // giving back the memory of a whole song takes a while
+        std::thread::spawn(move || drop(old));
         self.clock_offset = None;
         self.settle = Instant::now() + Duration::from_millis(1500)
     }

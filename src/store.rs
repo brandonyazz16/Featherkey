@@ -13,7 +13,10 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        Arc,
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -965,17 +968,47 @@ pub struct Store {
     saving: Saving,
     pub dir: PathBuf,
     pub settings: Settings,
-    pub songs: Vec<Song>,
+    /// Shared, because the menu holds on to the one you are on.
+    pub songs: Vec<Arc<Song>>,
     pub skins: Vec<Arc<Skin>>,
     pub opened: bool,
     pub(crate) runs: HashMap<String, Option<Record>>,
     /// Every run there is, once something needs them.
     pub(crate) past: Option<Vec<crate::history::Line>>,
     od_cache: std::cell::RefCell<HashMap<String, f64>>,
+    /// From before osu! accuracy was kept.
+    old: bool,
+}
+
+/// Reads many at once, for people with hundreds of them, and keeps them in order.
+fn side_by_side<T: Send>(l: &[PathBuf], read: impl Fn(&PathBuf) -> Option<T> + Send + std::marker::Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8);
+    let next = AtomicUsize::new(0);
+    let mut out: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let work = || {
+            let mut mine = vec![];
+            loop {
+                let i = next.fetch_add(1, Relaxed);
+                let Some(p) = l.get(i) else { return mine };
+                mine.extend(read(p).map(|x| (i, x)))
+            }
+        };
+        let all: Vec<_> = (0..threads.min(l.len())).map(|_| scope.spawn(work)).collect();
+        all.into_iter().flat_map(|x| x.join().unwrap_or_default()).collect()
+    });
+    out.sort_by_key(|x| x.0);
+    out.into_iter().map(|x| x.1).collect()
 }
 
 impl Store {
     pub fn open() -> Store {
+        let mut s = Self::start();
+        s.read_all(&AtomicUsize::new(0), &AtomicUsize::new(0));
+        s
+    }
+
+    /// Only the settings, which the window needs. `read_all` does the rest.
+    pub fn start() -> Store {
         let dir = std::env::var_os("FEATHERKEY_HOME")
             .map(PathBuf::from)
             .or_else(|| dirs::data_dir().map(|d| d.join("Featherkey")))
@@ -987,21 +1020,27 @@ impl Store {
             skins: vec![],
             saving: Default::default(),
             opened: false,
+            old: false,
             runs: HashMap::new(),
             past: None,
             od_cache: Default::default(),
             dir,
         };
-        let mut old = false;
         if let Some(v) = fs::read(s.dir.join("settings.json"))
             .ok()
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         {
-            old = !v["bestOsu"].is_object();
+            s.old = !v["bestOsu"].is_object();
             s.settings.read(&v)
         }
-        s.load();
-        if old {
+        s
+    }
+
+    /// Your songs and skins. Counts the songs that are done, and all of them.
+    pub fn read_all(&mut self, done: &AtomicUsize, all: &AtomicUsize) {
+        let s = self;
+        s.load(done, all);
+        if std::mem::take(&mut s.old) {
             s.fill_osu()
         }
         // 1.0.21 missed files with long names, and before 1.0.25 they got a folder
@@ -1010,7 +1049,6 @@ impl Store {
             s.tidy_sets();
             s.save()
         }
-        s
     }
 
     pub fn save(&self) {
@@ -1023,10 +1061,10 @@ impl Store {
         std::thread::spawn(move || saving.put(&dir, &settings));
     }
 
-    fn load(&mut self) {
+    fn load(&mut self, done: &AtomicUsize, all: &AtomicUsize) {
         let mut first = chart::parse(include_str!("../assets/race.txt"));
         first.id = format!("built-in:{}", first.title);
-        self.songs = vec![first];
+        self.songs = vec![first.into()];
         let mut l: Vec<PathBuf> = fs::read_dir(self.dir.join("songs"))
             .map(|d| {
                 d.flatten()
@@ -1036,20 +1074,24 @@ impl Store {
             })
             .unwrap_or_default();
         l.sort();
+        all.store(l.len(), Relaxed);
+        let songs = side_by_side(&l, |p| {
+            let s = Self::load_song(p);
+            done.fetch_add(1, Relaxed);
+            s
+        });
         let mut added = vec![];
-        for p in l {
-            if let Some(s) = Self::load_song(&p) {
-                if s.id.starts_with("built-in:") {
-                    added.push(s)
-                } else {
-                    self.songs.push(s)
-                }
+        for s in songs {
+            if s.id.starts_with("built-in:") {
+                added.push(s)
+            } else {
+                self.songs.push(s.into())
             }
         }
         // charts you added to a built-in song, also when that song is one of your own by now
         for s in added {
             let base = &s.id["built-in:".len()..];
-            if let Some(h) = self.songs.iter_mut().find(|x| x.title == base) {
+            if let Some(h) = self.songs.iter_mut().find(|x| x.title == base).map(Arc::make_mut) {
                 for c in s.charts {
                     if !h.charts.iter().any(|x| x.keys == c.keys && x.name == c.name) {
                         h.charts.push(c)
@@ -1137,12 +1179,12 @@ impl Store {
         if !self.songs[i].charts[c].editable {
             return false;
         }
-        self.songs[i].charts.remove(c);
+        Arc::make_mut(&mut self.songs[i]).charts.remove(c);
         if self.songs[i].charts.is_empty() {
             self.drop_song(i);
             return true;
         }
-        let mut s = self.songs[i].clone();
+        let mut s = Song::clone(&self.songs[i]);
         if s.charts.iter().any(|c| c.editable) {
             let _ = self.keep_song(&mut s, None, &[]);
         } else {
@@ -1219,23 +1261,7 @@ impl Store {
         let dirs: Vec<PathBuf> = fs::read_dir(self.dir.join("skins"))
             .map(|d| d.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
-        // several at once, for people with hundreds of them
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8);
-        self.skins = std::thread::scope(|scope| {
-            let parts: Vec<_> = dirs
-                .chunks(dirs.len().div_ceil(threads).max(1))
-                .map(|part| {
-                    scope.spawn(|| {
-                        part.iter()
-                            .cloned()
-                            .filter_map(Skin::open)
-                            .map(Arc::new)
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            parts.into_iter().flat_map(|x| x.join().unwrap_or_default()).collect()
-        });
+        self.skins = side_by_side(&dirs, |p| Skin::open(p.clone()).map(Arc::new));
         self.skins.sort_by_key(|s| s.name.to_lowercase())
     }
 
@@ -1576,11 +1602,12 @@ impl Store {
             r.map_err(|e| format!("Could not save songs: {e}"))?;
             if let Some(x) = Self::load_song(&d) {
                 if let Some(b) = base {
-                    if let Some(h) = self.songs.iter_mut().find(|y| y.id == format!("built-in:{b}")) {
+                    let own = format!("built-in:{b}");
+                    if let Some(h) = self.songs.iter_mut().find(|y| y.id == own).map(Arc::make_mut) {
                         h.charts.extend(x.charts)
                     }
                 } else {
-                    self.songs.push(x)
+                    self.songs.push(x.into())
                 }
             }
             songs += 1;

@@ -114,7 +114,7 @@ impl Store {
                 if name == old {
                     continue;
                 }
-                let mut s = self.songs[i].clone();
+                let mut s = crate::chart::Song::clone(&self.songs[i]);
                 s.original_title = title.clone();
                 s.title = name.clone();
                 if self.keep_song(&mut s, None, &[]).is_err() {
@@ -126,7 +126,7 @@ impl Store {
                 if self.settings.song == old {
                     self.settings.song = name
                 }
-                self.songs[i] = s
+                self.songs[i] = s.into()
             }
         }
         if !moved.is_empty() {

@@ -910,7 +910,7 @@ impl Core {
                     if let Some(s) = Store::load_song(d) {
                         let st = self.store.as_mut().unwrap();
                         at = Some(st.songs.len());
-                        st.songs.push(s)
+                        st.songs.push(s.into())
                     }
                 }
                 if let Some(i) = at {
@@ -930,8 +930,8 @@ impl Core {
                 let t = format!("{}K {}", c.keys, c.name);
                 let st = self.store.as_mut().unwrap();
                 let n = at.min(st.songs[i].charts.len());
-                st.songs[i].charts.insert(n, c);
-                let mut s = st.songs[i].clone();
+                Arc::make_mut(&mut st.songs[i]).charts.insert(n, c);
+                let mut s = crate::chart::Song::clone(&st.songs[i]);
                 let _ = st.keep_song(&mut s, None, &[]);
                 self.select(i, n);
                 format!("Brought back {t}.")

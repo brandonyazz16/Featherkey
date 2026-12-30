@@ -35,7 +35,7 @@ fn it_goes_the_same_way() {
             }
         }
     }
-    let mut song = Store::open().songs[0].clone();
+    let mut song = featherkey::chart::Song::clone(&Store::open().songs[0]);
     song.tempo = vec![Tempo {
         at: 0.,
         beat: 0.,
