@@ -298,13 +298,28 @@ fn lanes(skin: &Skin, colors: &[Skin], keys: usize, files: &mut Files) -> Result
 /// Quaver stops drawing a hold once its body is only half as long as the end's picture is high. In a lower picture the
 /// end is behind the note by then, instead of vanishing above it. But the body also runs up to the middle of that
 /// picture, so it has to cover the body's corners.
-fn tucked(end: &RgbaImage, body: &RgbaImage, seam: u32, half: u32, lane: [u8; 3]) -> RgbaImage {
+pub(crate) fn tucked(end: &RgbaImage, body: &RgbaImage, seam: u32, half: u32, lane: [u8; 3]) -> RgbaImage {
     let top = rows(end).map_or(0, |x| (x.0 * end.height() as f32).round() as u32);
     let above = seam.saturating_sub(top); // how much of the end is over the body
     let high = half.max(above).max(1);
     let mut picture = RgbaImage::from_pixel(end.width(), high, image::Rgba([lane[0], lane[1], lane[2], 255]));
     let body = imageops::resize(body, end.width(), end.width(), imageops::FilterType::Triangle);
-    let mut y = above;
+    // some ends stop a little early, and then the color of the lane would show as a line in between
+    let low = rows(end)
+        .map_or(0, |x| (x.1 * end.height() as f32).round() as u32)
+        .saturating_sub(top);
+    let mut y = if low + end.width() / 12 > above {
+        above.min(low)
+    } else {
+        above
+    };
+    let last = (0..end.width()).filter_map(|x| {
+        let row = (top + y).checked_sub(3)?;
+        Some(end.get_pixel(x, row.min(end.height() - 1))[3])
+    });
+    if last.max().unwrap_or(0) > 235 {
+        y = y.saturating_sub(2)
+    }
     while y < high {
         imageops::overlay(&mut picture, &body, 0, y as i64);
         y += body.height().max(1)

@@ -327,6 +327,11 @@ struct Core {
     worth: (f64, Option<f32>),
     /// osu!'s judgments and overall difficulty for an old run, which doesn't have them, by its date.
     osu_terms: Option<(f64, [u32; 6], f64)>,
+    /// A song whose difficulties are still being worked out, and the chart it opened with until then.
+    fitting: Option<(Vec<usize>, (usize, usize))>,
+    /// The songs selected with Ctrl and Shift, and where Shift starts from.
+    picked: Vec<String>,
+    pick_from: Option<String>,
     sure: Option<Instant>,
     shot: Option<(u32, String)>,
     script: Vec<String>,
@@ -543,6 +548,9 @@ impl Core {
             copied: None,
             worth: (0., None),
             osu_terms: None,
+            fitting: None,
+            picked: vec![],
+            pick_from: None,
             sure: None,
             shot: None,
             script,
@@ -978,6 +986,11 @@ impl Core {
         self.rows = rows;
         self.shown = shown;
         self.dirty = false;
+        // what you can't see anymore isn't selected
+        if !self.picked.is_empty() {
+            let order = self.list_order();
+            self.picked.retain(|x| order.contains(x))
+        }
     }
 
     fn centre(&mut self) {
@@ -1019,6 +1032,101 @@ impl Core {
             self.fetch()
         }
         self.save()
+    }
+
+    /// Goes to a song, at the hardest chart you should get through.
+    fn enter(&mut self, s: usize) {
+        let st = self.st();
+        let whole = st.whole(&st.songs[s].id);
+        let mut l: Vec<usize> = self
+            .shown
+            .iter()
+            .filter(|&&i| st.whole(&st.songs[i].id) == whole)
+            .copied()
+            .collect();
+        if l.is_empty() {
+            l.push(s)
+        }
+        let (i, j) = match self.fit_for_you(&l) {
+            Ok(x) => x,
+            Err(missing) => {
+                // the one like the chart you were on, until all of them have a number
+                let first = if l.len() == 1 {
+                    (s, self.alike(s))
+                } else {
+                    self.same_keys(&l)[0]
+                };
+                if let Some((i, j)) = missing {
+                    self.level(i, j);
+                    self.fitting = Some((l, first))
+                }
+                first
+            }
+        };
+        self.select(i, j)
+    }
+
+    /// The charts of some songs from easy to hard, only those with as many keys as you play now if there are any.
+    fn same_keys(&self, l: &[usize]) -> Vec<(usize, usize)> {
+        let st = self.st();
+        let keys = st.songs[self.song].charts[self.pick()].keys;
+        let all = self.easy_first(l);
+        let same: Vec<(usize, usize)> = all
+            .iter()
+            .filter(|(i, j)| st.songs[*i].charts[*j].keys == keys)
+            .copied()
+            .collect();
+        if same.is_empty() {
+            all
+        } else {
+            same
+        }
+    }
+
+    /// The hardest chart that isn't above what your runs say you can do, or the easiest when all of them are. The error
+    /// is a chart whose difficulty isn't known yet, or nothing when there are no runs to go by.
+    fn fit_for_you(&self, l: &[usize]) -> Result<(usize, usize), Option<(usize, usize)>> {
+        let st = self.st();
+        let order = self.same_keys(l);
+        let keys = st.songs[order[0].0].charts[order[0].1].keys;
+        let order: Vec<(usize, usize)> = order
+            .into_iter()
+            .filter(|(i, j)| st.songs[*i].charts[*j].keys == keys)
+            .collect();
+        if order.len() == 1 {
+            return Ok(order[0]);
+        }
+        let you = if st.settings.etterna && keys == 4 {
+            Some(self.player.skills[0] as f64).filter(|x| *x > 0.)
+        } else {
+            self.player.stars.get(&keys).copied()
+        };
+        let Some(you) = you else { return Err(None) };
+        let mut best = order[0];
+        for &(i, j) in &order {
+            match self.hard.get(&self.hard_key(i, j)) {
+                Some(hard) if *hard <= you + 0.005 => best = (i, j),
+                Some(_) => {}
+                None => return Err(Some((i, j))),
+            }
+        }
+        Ok(best)
+    }
+
+    /// Moves on to the right chart once the numbers are there, unless you went somewhere else.
+    fn fit_later(&mut self) {
+        let Some((l, first)) = self.fitting.take() else { return };
+        if self.scene != Scene::Menu || (self.song, self.pick()) != first {
+            return;
+        }
+        match self.fit_for_you(&l) {
+            Ok((i, j)) if (i, j) != first => self.select(i, j),
+            Err(Some((i, j))) => {
+                self.level(i, j);
+                self.fitting = Some((l, first))
+            }
+            _ => {}
+        }
     }
 
     fn alike(&self, s: usize) -> usize {
@@ -1167,8 +1275,7 @@ impl Core {
         }
         let s = self.shown[at.rem_euclid(n) as usize];
         if s != self.song {
-            let a = self.alike(s);
-            self.select(s, a)
+            self.enter(s)
         }
     }
 
@@ -1198,8 +1305,7 @@ impl Core {
         }
         if i >= 0 && h(i).is_some() {
             let s = self.shown[i as usize];
-            let a = self.alike(s);
-            self.select(s, a)
+            self.enter(s)
         }
     }
 
@@ -1227,10 +1333,96 @@ impl Core {
         self.goal = self.pos
     }
 
-    fn mark_song(&mut self, star: bool, i: usize) {
+    /// Selects songs like files in Windows: Ctrl adds or takes away one, Shift takes all from the last one to this.
+    fn pick_more(&mut self, id: String) {
+        let order = self.list_order();
         let st = self.st();
-        let id = st.whole(&st.songs[i].id).to_string();
-        self.mark(star, id)
+        let here = st.whole(&st.songs[self.song].id).to_string();
+        let from = self
+            .pick_from
+            .clone()
+            .filter(|x| order.contains(x))
+            .or(Some(here.clone()).filter(|x| order.contains(x)));
+        if let (true, Some(from)) = (self.mods_down.1, from) {
+            let at = |x: &str| order.iter().position(|y| y == x).unwrap_or(0);
+            let (a, b) = (at(&from), at(&id));
+            if !self.mods_down.0 {
+                self.picked.clear()
+            }
+            for x in &order[a.min(b)..=a.max(b)] {
+                if !self.picked.contains(x) {
+                    self.picked.push(x.clone())
+                }
+            }
+            self.pick_from = Some(from);
+            return;
+        }
+        // the song you are on is where a selection starts
+        if self.picked.is_empty() && order.contains(&here) && here != id {
+            self.picked.push(here)
+        }
+        match self.picked.iter().position(|x| *x == id) {
+            Some(i) => {
+                self.picked.remove(i);
+            }
+            None => self.picked.push(id.clone()),
+        }
+        self.pick_from = Some(id)
+    }
+
+    /// The songs you can see in the list, from top to bottom.
+    fn list_order(&self) -> Vec<String> {
+        let st = self.st();
+        let id = |i: usize| Some(st.whole(&st.songs[i].id).to_string());
+        self.rows
+            .iter()
+            .filter_map(|r| match &r.what {
+                What::Song(i) => id(*i),
+                What::Set(l) => id(l[0]),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The selected songs, in the order of the list, each by the first of the ones that came with it.
+    fn picked_songs(&self) -> Vec<usize> {
+        let st = self.st();
+        self.list_order()
+            .iter()
+            .filter(|x| self.picked.contains(x))
+            .filter_map(|x| st.songs.iter().position(|s| st.whole(&s.id) == x))
+            .collect()
+    }
+
+    /// What a right-click on a song is about: all of the selection when it is in there, or else only that song.
+    fn ctx_for(&mut self, i: usize) -> context::Ctx {
+        let st = self.st();
+        let mine = self.picked.iter().any(|x| x == st.whole(&st.songs[i].id));
+        if mine && self.picked.len() > 1 {
+            return context::Ctx::Songs(self.picked_songs());
+        }
+        self.picked.clear();
+        context::Ctx::Song(i)
+    }
+
+    /// F and P: stars or pins the selected songs, or the one you are on. If all of them are already, it takes it away.
+    fn mark_songs(&mut self, star: bool) {
+        let mut l = self.picked_songs();
+        if l.is_empty() {
+            l.push(self.song)
+        }
+        let st = self.st();
+        let ids: Vec<String> = l.iter().map(|&i| st.whole(&st.songs[i].id).to_string()).collect();
+        let set = self.set();
+        let marked = if star { &mut set.starred } else { &mut set.pinned };
+        let off = ids.iter().all(|x| marked.contains(x));
+        marked.retain(|x| !ids.contains(x));
+        if !off {
+            marked.extend(ids)
+        }
+        self.save();
+        self.layout();
+        self.centre()
     }
 
     fn mark(&mut self, star: bool, id: String) {
@@ -1956,8 +2148,7 @@ impl Core {
                         "Enter" => {
                             if !self.shown.contains(&self.song) {
                                 if let Some(&s) = self.shown.first() {
-                                    let a = self.alike(s);
-                                    self.select(s, a)
+                                    self.enter(s)
                                 }
                             }
                             self.typing = false
@@ -2003,10 +2194,8 @@ impl Core {
                         self.compose(c)
                     }
                     "Slash" => self.typing = true,
-                    "KeyF" | "KeyP" => {
-                        let id = self.st().songs[self.song].id.clone();
-                        self.mark(name == "KeyF", id)
-                    }
+                    "KeyF" | "KeyP" => self.mark_songs(name == "KeyF"),
+                    "Escape" if !self.picked.is_empty() => self.picked.clear(),
                     "Minus" | "NumpadSubtract" => self.rate(-0.05),
                     "Equal" | "NumpadAdd" => self.rate(0.05),
                     "Escape" if self.searching() => {
@@ -2205,6 +2394,57 @@ impl Core {
         });
     }
 
+    /// Every song in a file of its own, in a folder you pick.
+    fn export_many(&mut self, songs: Vec<usize>, k: export::Kind, to: Option<PathBuf>) {
+        let st = self.st();
+        let all: Vec<(String, Vec<String>)> = songs
+            .iter()
+            .map(|&i| {
+                let l = st.members(i).iter().map(|&j| st.songs[j].id.clone()).collect();
+                (st.big_title(&st.songs[i]).to_string(), l)
+            })
+            .collect();
+        let st = Store::open();
+        let tx = self.news.0.clone();
+        std::thread::spawn(move || {
+            let Some(folder) = to.or_else(|| make::ask_folder("Where should the songs go?")) else {
+                return;
+            };
+            let (mut done, mut bad) = (0, vec![]);
+            for (n, (title, ids)) in all.iter().enumerate() {
+                let _ = tx.send(News::Toast(format!("Exporting {} of {}", n + 1, all.len())));
+                let l: Vec<(&crate::chart::Song, Vec<usize>)> = ids
+                    .iter()
+                    .filter_map(|id| st.songs.iter().find(|s| s.id == *id))
+                    .map(|s| (s, (0..s.charts.len()).collect()))
+                    .collect();
+                let end = if k == export::Kind::Own && l.len() > 1 {
+                    "zip"
+                } else {
+                    k.ext()
+                };
+                let name = export::file_safe(title);
+                // nothing that is there already is replaced
+                let to = (1..)
+                    .map(|i| match i {
+                        1 => folder.join(format!("{name}.{end}")),
+                        _ => folder.join(format!("{name} {i}.{end}")),
+                    })
+                    .find(|p| !p.exists())
+                    .unwrap();
+                match export::export_all(&st, &l, k, &to) {
+                    Ok(_) => done += 1,
+                    Err(e) => bad.push(format!("{title}: {e}")),
+                }
+            }
+            let mut said = format!("Exported {done} song{}.", if done == 1 { "" } else { "s" });
+            if let Some(e) = bad.first() {
+                said += &format!(" {} could not be exported. {e}", bad.len())
+            }
+            let _ = tx.send(News::Toast(said));
+        });
+    }
+
     fn save_backup(&mut self, to: Option<PathBuf>) {
         self.save_now();
         let st = Store::open();
@@ -2398,7 +2638,8 @@ impl Core {
                 News::Hard(k, v) => {
                     self.working.remove(&k);
                     self.hard.insert(k, v);
-                    self.sort_again()
+                    self.sort_again();
+                    self.fit_later()
                 }
                 News::Worth(at, v) => {
                     if self.worth.0 == at {
@@ -3065,7 +3306,7 @@ impl Core {
         if rows.is_empty() {
             p.text(
                 if self.star_only {
-                    "No starred songs yet. Press the star on a song."
+                    "No starred songs yet."
                 } else if self.filter != Filter::default() {
                     "No songs match these filters."
                 } else {
@@ -3097,9 +3338,12 @@ impl Core {
             if on && self.ui.rclick {
                 let what = match &r.what {
                     What::Pack(n, ..) => context::Ctx::Pack(n.clone()),
-                    What::Song(i) => context::Ctx::Song(*i),
-                    What::Set(l) => context::Ctx::Song(*l.iter().find(|i| **i == self.song).unwrap_or(&l[0])),
-                    What::Chart(i, j) => context::Ctx::Chart(*i, *j),
+                    What::Song(i) => self.ctx_for(*i),
+                    What::Set(l) => self.ctx_for(*l.iter().find(|i| **i == self.song).unwrap_or(&l[0])),
+                    What::Chart(i, j) => {
+                        self.picked.clear();
+                        context::Ctx::Chart(*i, *j)
+                    }
                 };
                 self.open_ctx(what, self.ui.x, self.ui.y)
             }
@@ -3164,6 +3408,8 @@ impl Core {
                     };
                     let s = &st.songs[l[0]];
                     let me = l.contains(&self.song);
+                    let whole = st.whole(&s.id);
+                    let picked = self.picked.iter().any(|x| x == whole);
                     // with one chart this is the chart too
                     let only = matches!(r.what, What::Song(_)) && s.charts.len() == 1;
                     let lit = me && only;
@@ -3178,6 +3424,8 @@ impl Core {
                     let rr = rx + w;
                     let back = if lit {
                         WHITE
+                    } else if picked {
+                        grey(if hot { 96 } else { 84 })
                     } else if hot {
                         grey(50)
                     } else {
@@ -3185,13 +3433,20 @@ impl Core {
                     };
                     p.round(rx - 10., ry, w + 10., r.height, 6., back);
                     let (col, dim) = if lit { (BLACK, grey(80)) } else { (WHITE, soft) };
-                    let whole = st.whole(&s.id);
-                    let has = |l: &Vec<String>| l.iter().any(|x| x == whole);
-                    let (star, pin) = (has(&st.settings.starred), has(&st.settings.pinned));
+                    if picked {
+                        // also on the one you are on, which is white already
+                        p.round(
+                            rr - 5.,
+                            ry + 10.,
+                            3.,
+                            r.height - 20.,
+                            1.5,
+                            if lit { BLACK } else { WHITE },
+                        )
+                    }
                     let best = if only { st.best(s, 0, st.settings.mods) } else { 0. };
-                    // the icons stand left of the numbers
                     let room = if only { 142. } else { 56. };
-                    let tw = w - 108. - room - 104.;
+                    let tw = w - 108. - room - 24.;
                     p.text_in(st.big_title(s), rx + 108., ry + 25., tw, 21., true, col);
                     let artist = if l.iter().any(|&i| st.songs[i].artist != s.artist) {
                         "Various artists"
@@ -3230,30 +3485,8 @@ impl Core {
                         };
                         p.text(&n, rr - 14., ry + 34., 15., false, dim, Align::Right)
                     }
-                    let mut k = 0;
-                    let show = hot || me;
-                    let room = if matches!(r.what, What::Set(_)) { 80. } else { room };
-                    for (icon, on, n, bx) in [
-                        (Icon::Pin, pin, 2, rr - room - 40.),
-                        (Icon::Star, star, 1, rr - room - 76.),
-                    ] {
-                        if !show && !on {
-                            continue;
-                        }
-                        let over = self.ui.over(bx, ry + 12., 40., 44.);
-                        let c = match (lit, on || over) {
-                            (true, true) => BLACK,
-                            (true, false) => grey(150),
-                            (false, true) => WHITE,
-                            (false, false) => grey(138),
-                        };
-                        draw_icon(p, icon, bx + 20., ry + 34., c, on);
-                        if over && click {
-                            k = n
-                        }
-                    }
                     if click {
-                        act = Some((r.what.clone(), k))
+                        act = Some((r.what.clone(), 0))
                     }
                 }
                 What::Chart(i, j) => {
@@ -3313,16 +3546,28 @@ impl Core {
         if dragging {
             return;
         }
+        if let Some((what, 0)) = &act {
+            let id = match what {
+                What::Song(i) | What::Chart(i, _) => Some(*i),
+                What::Set(l) => Some(l[0]),
+                What::Pack(..) => None,
+            }
+            .map(|i| self.st().whole(&self.st().songs[i].id).to_string());
+            if let Some(id) = id {
+                if self.mods_down.0 || self.mods_down.1 {
+                    return self.pick_more(id);
+                }
+                self.picked.clear();
+                self.pick_from = Some(id)
+            }
+        }
         match act {
             Some((What::Pack(n, ..), 0)) => self.toggle(&n),
             Some((What::Pack(n, ..), 2)) => self.mark(false, format!("pack:{n}")),
             Some((What::Pack(n, ..), _)) => self.open_ctx(context::Ctx::Pack(n), self.ui.x, self.ui.y),
-            Some((What::Song(i), k @ 1..=2)) => self.mark_song(k == 1, i),
-            Some((What::Set(l), k @ 1..=2)) => self.mark_song(k == 1, l[0]),
             Some((What::Song(i), _)) => {
                 if i != self.song {
-                    let a = self.alike(i);
-                    self.select(i, a)
+                    self.enter(i)
                 } else if self.st().songs[i].charts.len() == 1 {
                     self.begin(false)
                 } else {
@@ -3333,13 +3578,7 @@ impl Core {
                 if l.contains(&self.song) {
                     self.centre()
                 } else {
-                    // the easiest with as many keys as you play now
-                    let st = self.st();
-                    let keys = st.songs[self.song].charts[pick].keys;
-                    let order = self.easy_first(&l);
-                    let same = order.iter().find(|(i, j)| st.songs[*i].charts[*j].keys == keys);
-                    let (i, j) = *same.unwrap_or(&order[0]);
-                    self.select(i, j)
+                    self.enter(l[0])
                 }
             }
             Some((What::Chart(i, j), _)) => {

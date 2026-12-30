@@ -916,7 +916,7 @@ impl Core {
                 if let Some(i) = at {
                     self.select(i, 0)
                 }
-                format!("{what} is back.")
+                format!("Brought back {what}.")
             }
             Gone::Skins(l) => {
                 let n = back(&l);
@@ -934,7 +934,7 @@ impl Core {
                 let mut s = st.songs[i].clone();
                 let _ = st.keep_song(&mut s, None, &[]);
                 self.select(i, n);
-                format!("{t} is back.")
+                format!("Brought back {t}.")
             }
         };
         self.save();

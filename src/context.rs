@@ -5,6 +5,8 @@ use crate::forge::To;
 #[derive(Clone, PartialEq)]
 pub enum Ctx {
     Song(usize),
+    /// All the selected ones.
+    Songs(Vec<usize>),
     Chart(usize, usize),
     /// The same as a chart, plus what the "More" button has.
     More(usize, usize),
@@ -97,16 +99,25 @@ impl Core {
                     add("Play", Act::Do(What::Play(false)));
                     add("Watch autoplay", Act::Do(What::Play(true)));
                     add("Edit chart", Act::Do(What::Edit));
-                    let on = has(&set.starred, st.whole(&s.id));
-                    add(if on { "Remove star" } else { "Star" }, Act::Do(What::Star));
-                    let on = has(&set.pinned, st.whole(&s.id));
-                    add(if on { "Unpin" } else { "Pin to the top" }, Act::Do(What::Pin));
                     add("Move to folder", Act::Go(Page::Folders));
                     add("Export", Act::Go(Page::Export));
                     if s.id.starts_with("own") {
                         add("Delete song", Act::Do(What::Delete))
                     }
                     st.big_title(s).to_string()
+                }
+                Ctx::Songs(l) => {
+                    add("Move to folder", Act::Go(Page::Folders));
+                    add("Export", Act::Go(Page::Export));
+                    let sure = self.sure.map_or(false, |t| t.elapsed() < Duration::from_secs(4));
+                    let t = format!(
+                        "{} {} songs{}",
+                        if sure { "Really delete" } else { "Delete" },
+                        l.len(),
+                        if sure { "?" } else { "" }
+                    );
+                    add(&t, Act::Do(What::Delete));
+                    format!("{} songs", l.len())
                 }
                 Ctx::Chart(i, j) | Ctx::More(i, j) => {
                     let s = &st.songs[*i];
@@ -213,6 +224,7 @@ impl Core {
                             format!("Export all {n} charts")
                         }
                     }
+                    Ctx::Songs(l) => format!("Export {} songs", l.len()),
                     _ => String::new(),
                 }
             }
@@ -233,6 +245,7 @@ impl Core {
         let st = self.st();
         let ok = match &what {
             Ctx::Song(i) => *i < st.songs.len(),
+            Ctx::Songs(l) => l.iter().all(|i| *i < st.songs.len()),
             Ctx::Chart(i, j) | Ctx::More(i, j) => st.songs.get(*i).map_or(false, |s| *j < s.charts.len()),
             Ctx::Pack(_) | Ctx::NewFolder => true,
             Ctx::Skin(id) => st.skins.iter().any(|s| s.id == *id),
@@ -356,7 +369,7 @@ impl Core {
                 self.ctx_typing = true;
                 return;
             }
-            Act::Do(What::Delete) if matches!(what, Ctx::Pack(_)) => {
+            Act::Do(What::Delete) if matches!(what, Ctx::Pack(_) | Ctx::Songs(_)) => {
                 if !self.sure.map_or(false, |t| t.elapsed() < Duration::from_secs(4)) {
                     self.sure = Some(Instant::now());
                     return;
@@ -386,6 +399,7 @@ impl Core {
                 let songs = match what {
                     Ctx::Chart(i, j) => vec![(i, vec![j])],
                     Ctx::Song(i) | Ctx::More(i, _) => self.whole_song(i),
+                    Ctx::Songs(l) => return self.export_many(l, k, None),
                     _ => return,
                 };
                 self.export(songs, k, None)
@@ -418,6 +432,17 @@ impl Core {
                 self.layout();
                 self.centre()
             }
+            Ctx::Songs(l) => {
+                let st = self.st();
+                let ids: Vec<String> = l.iter().map(|&i| st.whole(&st.songs[i].id).to_string()).collect();
+                for id in ids {
+                    self.set().folder_of.insert(id, f.clone());
+                }
+                self.open_to(self.song);
+                self.save();
+                self.layout();
+                self.centre()
+            }
             Ctx::Pack(n) => {
                 self.box_text = tail(n).into();
                 self.keep_folder(&f, Some(n));
@@ -433,11 +458,15 @@ impl Core {
         match (what, d) {
             (Ctx::Song(_) | Ctx::Chart(..), What::Play(auto)) => self.start(auto),
             (Ctx::Song(_) | Ctx::Chart(..), What::Edit) => self.edit_soon(),
-            (Ctx::Song(i), What::Star | What::Pin) => self.mark_song(d == What::Star, i),
             (Ctx::Song(i), What::Delete) | (Ctx::More(i, _), What::DeleteSong) => {
                 let st = self.st();
                 let (l, t) = (st.members(i), st.big_title(&st.songs[i]).to_string());
                 self.delete_songs(l, t)
+            }
+            (Ctx::Songs(songs), What::Delete) => {
+                let l: Vec<usize> = songs.iter().flat_map(|&i| self.st().members(i)).collect();
+                self.picked.clear();
+                self.delete_songs(l, format!("{} songs", songs.len()))
             }
             (Ctx::Chart(i, j) | Ctx::More(i, j), What::Delete) => self.delete_chart(i, j),
             (Ctx::More(..), What::Keys(k)) => self.new_chart(k),

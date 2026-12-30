@@ -1,3 +1,10 @@
+## 1.0.32
+Selecting a song goes to the hardest difficulty you should get through, going by your scores.
+Skins exported for osu! and Etterna can have all LNs at the same length. That, and lining up notes and receptors, can be switched while exporting.
+Fixed: long LN ends were cut off flat in skins exported for Etterna.
+Select several songs with Ctrl+click and Shift+click, then right-click to move, export or delete all of them.
+The star and pin on songs are gone from the list.
+
 ## 1.0.31
 With osu! accuracy on, runs are counted in osu!'s judgments (MAX, 300, 200, 100, 50, Miss), and the graph shows osu!'s timing windows.
 

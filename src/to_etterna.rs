@@ -54,7 +54,8 @@ pub fn folder(name: &str) -> String {
 }
 
 /// `colors` is the skin once more for each beat color after the first, or nothing if it has none.
-pub fn skin(skin: &Skin, colors: &[Skin]) -> Result<Files, String> {
+/// With `even`, what you see of a hold's end reaches the middle of the receptor at the moment to let go.
+pub fn skin(skin: &Skin, colors: &[Skin], even: bool) -> Result<Files, String> {
     let mut files = Files::default();
     let name = folder(&skin.name);
     let top = format!("NoteSkins/dance/{name}");
@@ -82,13 +83,19 @@ pub fn skin(skin: &Skin, colors: &[Skin]) -> Result<Files, String> {
             );
             seconds[i] = seconds[i].max(time.seconds)
         }
-        ends.push((format!("{top}/{dir}"), Hold::new(flat, lane, scale)));
+        ends.push((format!("{top}/{dir}"), Hold::new(flat, lane, scale, even)));
         receptors(flat, lane, scale, &format!("{top}/_{dir}"), &mut files)?;
         files.text(format!("{top}/{dir} Receptor.lua"), &RECEPTOR.replace("DIR", dir))
     }
-    let deep = ends.iter().any(|(_, hold)| hold.deep());
+    let shape = if even {
+        Shape::Even
+    } else if ends.iter().any(|(_, hold)| hold.deep()) {
+        Shape::Deep
+    } else {
+        Shape::Plain
+    };
     for (path, hold) in &ends {
-        hold.save(path, deep, &mut files)?
+        hold.save(path, shape, &mut files)?
     }
     let flash = explosion(four, "flashn", &format!("{top}/Down Tap Explosion Bright"), &mut files)?;
     let holding = explosion(four, "flashl", &format!("{top}/Down Hold Explosion"), &mut files)?;
@@ -98,7 +105,7 @@ pub fn skin(skin: &Skin, colors: &[Skin]) -> Result<Files, String> {
             .replace("FLASH", if flash { "false" } else { "true" })
             .replace("HOLDING", if holding { "false" } else { "true" }),
     );
-    files.text(format!("{top}/metrics.ini"), &metrics(seconds, colors.len() + 1, deep));
+    files.text(format!("{top}/metrics.ini"), &metrics(seconds, colors.len() + 1, shape));
     // Etterna looks for skins with 7 keys in another folder
     let seven: Vec<_> = files
         .0
@@ -181,8 +188,17 @@ struct Hold {
     end: RgbaImage,
 }
 
+/// Where the picture for the ends of holds starts, all of them the same: where the hold ends, half a lane before that
+/// because ends reach into the body, or a whole lane before it and nothing after it.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Plain,
+    Deep,
+    Even,
+}
+
 impl Hold {
-    fn new(flat: &Flat, lane: usize, scale: f32) -> Hold {
+    fn new(flat: &Flat, lane: usize, scale: f32, even: bool) -> Hold {
         let wide = flat.column * scale;
         let x = (LANE - wide) / 2.;
         let empty = || Board::new(LANE, LANE, SHARP);
@@ -192,8 +208,21 @@ impl Hold {
         };
         let mut end = match flat.end(lane) {
             Some((picture, high)) => {
-                let low = LANE / 2. + flat.note_height * scale / 2.;
-                empty().put(&picture, x, low - high * scale, wide, high * scale).picture
+                let mut high = high * scale;
+                let mut below = flat.note_height * scale / 2.;
+                // there is half a lane for what is above the middle of the note. A longer end is made shorter, or
+                // starts further back when all of it is before the receptor anyway
+                let above = high * (1. - rows(&picture).map_or(0., |x| x.0)) - below;
+                if above > LANE / 2. {
+                    if even {
+                        below += above - LANE / 2.
+                    } else {
+                        high *= LANE / 2. / above;
+                        below *= LANE / 2. / above
+                    }
+                }
+                let low = LANE / 2. + below;
+                empty().put(&picture, x, low - high, wide, high).picture
             }
             None => empty().picture,
         };
@@ -213,11 +242,24 @@ impl Hold {
 
     /// Etterna's holds run down. The picture for the end starts where the hold ends, or half a lane before that if
     /// ends are deep, with the body behind them.
-    fn save(&self, path: &str, deep: bool, files: &mut Files) -> Result<(), String> {
+    fn save(&self, path: &str, shape: Shape, files: &mut Files) -> Result<(), String> {
         let (w, h) = self.body.dimensions();
         let mut end = self.end.clone();
         imageops::flip_vertical_in_place(&mut end);
-        let mut cap = if deep {
+        let mut cap = if shape == Shape::Even {
+            // how much of it is past the middle of the note, which moves back to before it
+            let above = rows(&self.end).map_or(0, |x| (h / 2).saturating_sub((x.0 * h as f32).round() as u32));
+            let mut cap = RgbaImage::new(w, h);
+            // under the start of the end too, or a line of the lane shows in between
+            let low = rows(&self.end).map_or(h / 2, |x| (x.1 * h as f32).round() as u32);
+            let gap = (h / 2).saturating_sub(low);
+            let solid = (0..w).any(|x| self.end.get_pixel(x, (h / 2 - gap).saturating_sub(4))[3] > 235);
+            let long = (h - above + gap + if solid && above > 0 { 3 } else { 0 }).min(h);
+            let body = imageops::crop_imm(&self.body, 0, 0, w, long).to_image();
+            imageops::replace(&mut cap, &body, 0, 0);
+            imageops::overlay(&mut cap, &end, 0, h as i64 / 2 - above as i64);
+            cap
+        } else if shape == Shape::Deep {
             let mut cap = RgbaImage::new(w, h);
             imageops::replace(
                 &mut cap,
@@ -236,7 +278,7 @@ impl Hold {
                 (0..w).for_each(|x| cap.put_pixel(x, y, image::Rgba([0; 4])))
             }
         }
-        let high = if deep { LANE } else { LANE / 2. };
+        let high = if shape == Shape::Plain { LANE / 2. } else { LANE };
         files.picture(named(&format!("{path} Hold Body Active"), 1, 1, LANE, LANE), &self.body)?;
         files.picture(named(&format!("{path} Hold BottomCap Active"), 1, 1, LANE, high), &cap)
     }
@@ -404,7 +446,7 @@ return skin
 
 /// `seconds` is how long the animation of a note and of the head of a hold takes. A hold's body stops half a lane
 /// before its end, where the end picture starts.
-fn metrics(seconds: [f32; 2], colors: usize, deep: bool) -> String {
+fn metrics(seconds: [f32; 2], colors: usize, shape: Shape) -> String {
     let mut ini: Vec<String> = [
         "[Global]",
         "FallbackNoteSkin=common",
@@ -447,10 +489,10 @@ fn metrics(seconds: [f32; 2], colors: usize, deep: bool) -> String {
             "DrawRollHeadForTapsOnSameRow=1",
             "TapHoldRollOnRowMeansHold=1",
             "StartDrawingHoldBodyOffsetFromHead=0",
-            if deep {
-                "StopDrawingHoldBodyOffsetFromTail=-32"
-            } else {
-                "StopDrawingHoldBodyOffsetFromTail=0"
+            match shape {
+                Shape::Plain => "StopDrawingHoldBodyOffsetFromTail=0",
+                Shape::Deep => "StopDrawingHoldBodyOffsetFromTail=-32",
+                Shape::Even => "StopDrawingHoldBodyOffsetFromTail=-64",
             },
             "HoldLetGoGrayPercent=0.25",
             "UseLighting=0",

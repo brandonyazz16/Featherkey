@@ -428,7 +428,7 @@ fn moving_pictures() {
         let _ = std::fs::write(dir.join("Quaver.exe"), "");
         assert!(games::is_home(game, &dir));
         let source = forge::Source::for_game(&st, &skin, Some(game));
-        let files = forge::made_for(&source, game, &home.join("made"), true).unwrap();
+        let files = forge::made_for(&source, game, &home.join("made"), true, false).unwrap();
         let at = games::put(game, &dir, &skin.name, &files).unwrap();
         std::fs::write(at.join("old.txt"), "").unwrap();
         let again = games::put(game, &dir, &skin.name, &files).unwrap();
@@ -445,4 +445,69 @@ fn moving_pictures() {
             assert!((0..keys).all(|c| ready.note[c][0].has().is_some()), "{game:?} {keys}")
         }
     }
+}
+
+/// How far below the point where a hold should end an osu! skin shows its end, in osu!'s units. Above it is less than 0.
+fn off(flat: &featherkey::flat::Flat, lane: usize) -> Option<f32> {
+    use featherkey::flat::rows;
+    let half = flat
+        .first(&format!("head{lane}"))
+        .map_or(flat.column, |head| flat.high(&head))
+        / 2.;
+    let body = flat.first(&format!("body{lane}")).and_then(|b| {
+        let empty = if flat.set.body == 1 { rows(&b.0)?.0 } else { 0. };
+        Some(empty * b.2 / b.1 * flat.column)
+    });
+    let tail = flat.first(&format!("tail{lane}")).and_then(|t| {
+        let (from, to) = rows(&t.0)?;
+        let empty = if flat.set.flip { 1. - to } else { from };
+        Some(half - flat.high(&t) * (1. - empty))
+    });
+    match (body, tail) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// With the switch on, holds end at the moment to let go in osu! and Etterna too.
+#[test]
+fn holds_end_in_time() {
+    let Ok(h) = std::env::var("FK_SKIN_HOME") else { return };
+    std::env::set_var("FEATHERKEY_HOME", &h);
+    let s = Store::open();
+    let d = std::env::temp_dir().join("fk-ends");
+    let (mut fine, mut fixed, mut left) = (0, 0, vec![]);
+    for k in &s.skins {
+        let source = forge::Source::new(&s, k);
+        let open = |game: To, even: bool| {
+            let files = forge::made_for(&source, game, &d.join("made"), true, even).unwrap();
+            let skin = forge::open_files(&d.join("open"), game, &files).unwrap();
+            (skin, files)
+        };
+        for keys in [4, 7] {
+            let (skin, _) = open(To::Osu, false);
+            let was = off(&featherkey::flat::Flat::new(&skin, keys), 0);
+            let (skin, _) = open(To::Osu, true);
+            let now = off(&featherkey::flat::Flat::new(&skin, keys), 0);
+            match (was, now) {
+                (Some(a), Some(b)) if a.abs() < 0.5 && b.abs() < 1. => fine += 1,
+                (Some(_), Some(b)) if b.abs() < 1. => fixed += 1,
+                _ => left.push(format!("{} {keys}K: {was:?} to {now:?}", k.name)),
+            }
+        }
+        let (_, files) = open(To::Etterna, true);
+        for (name, bytes) in &files {
+            if name.ends_with("metrics.ini") {
+                assert!(String::from_utf8_lossy(bytes).contains("OffsetFromTail=-64"))
+            }
+            if name.contains("Left Hold BottomCap") && name.contains("/dance/") {
+                let cap = image::load_from_memory(bytes).unwrap().into_rgba8();
+                if let Some((_, to)) = featherkey::flat::rows(&cap) {
+                    assert!(to > 0.97, "{}: {to}", k.name)
+                }
+            }
+        }
+    }
+    println!("already right {fine}, fixed {fixed}, left {}", left.len());
+    left.iter().for_each(|x| println!("  {x}"));
 }

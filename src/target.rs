@@ -236,9 +236,10 @@ impl Core {
             self.st().dir.join("making").join(format!("view{job}")),
             self.cfg().line_up,
         );
+        let even = self.cfg().even_holds;
         let tx = self.news.0.clone();
         std::thread::spawn(move || {
-            let made = forge::made_for(&source, game, &dir.join("parts"), line_up)
+            let made = forge::made_for(&source, game, &dir.join("parts"), line_up, even)
                 .and_then(|files| forge::open_files(&dir.join("skin"), game, &files))
                 .map(|skin| {
                     let look = skin.look(keys);
@@ -267,7 +268,33 @@ impl Core {
         if let Some(k) = self.pick_keys(p, x, y, w, keys) {
             self.aim(game, k)
         }
-        y += 56.;
+        y += 54.;
+        let on = self.cfg().line_up;
+        let hint = "In the exported skin too";
+        let mut again = false;
+        if self.ui.toggle(p, x, y, w, "Line up notes and receptors", hint, on) {
+            self.set().line_up = !on;
+            again = true
+        }
+        y += 60.;
+        // Quaver gets them like that either way, or its holds would vanish too early
+        if game != To::Quaver {
+            let on = self.cfg().even_holds;
+            if self
+                .ui
+                .toggle(p, x, y, w, "Makes every skin's LNs the same length", hint, on)
+            {
+                self.set().even_holds = !on;
+                again = true
+            }
+            y += 60.
+        }
+        if again {
+            self.save();
+            // the preview has to be made again
+            let t = self.target.as_mut().unwrap();
+            (t.wanted, t.asked) = (None, None)
+        }
         y
     }
 
@@ -331,6 +358,7 @@ impl Core {
                 .join(format!("put{}", JOBS.fetch_add(1, Relaxed))),
             self.cfg().line_up,
         );
+        let even = self.cfg().even_holds;
         let tx = self.news.0.clone();
         std::thread::spawn(move || {
             let home = saved
@@ -344,7 +372,7 @@ impl Core {
                 }
                 Some(home) if !replace && games::place(game, home, &skin.name).exists() => Put::Exists,
                 Some(home) => {
-                    let done = forge::made_for(&source, game, &dir, line_up)
+                    let done = forge::made_for(&source, game, &dir, line_up, even)
                         .and_then(|files| games::put(game, home, &skin.name, &files));
                     match done {
                         Ok(_) => Put::Done,

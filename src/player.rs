@@ -27,6 +27,10 @@ pub struct Player {
     pub skills: [f32; 8],
     /// What every run that counts is worth, by its file.
     pub runs: HashMap<String, f32>,
+    /// How many osu! stars you can do, by key count.
+    pub stars: HashMap<usize, f64>,
+    /// The stars of the charts you did, so they aren't worked out every time.
+    pub known: HashMap<String, f64>,
 }
 
 /// Everything needed to work it out beside the game.
@@ -34,7 +38,22 @@ pub struct Work {
     dir: PathBuf,
     runs: Vec<(Line, usize)>,
     charts: Vec<Vec<Note>>,
+    done: Vec<Done>,
+    known: HashMap<String, f64>,
 }
+
+/// A chart you got through well, at some speed. The notes are only there when its stars aren't known yet.
+struct Done {
+    name: String,
+    keys: usize,
+    rate: f64,
+    notes: Vec<Note>,
+}
+
+/// From what score on Etterna's scale a run says that you can do a chart, and how many of the hardest ones say how
+/// good you are.
+const WELL: f64 = 85.;
+const HARDEST: usize = 5;
 
 /// A run once it was looked at: the score on Etterna's judge 4, and the ratings.
 #[derive(Clone, Copy)]
@@ -78,7 +97,8 @@ pub fn on_judge_4(r: &Record) -> f64 {
 
 impl Store {
     /// The runs that count, on charts you still have.
-    pub fn rating_work(&mut self) -> Work {
+    pub fn rating_work(&mut self, known: &HashMap<String, f64>) -> Work {
+        let done = self.done_well(known);
         let lines: Vec<Line> = self.past().iter().filter(|x| counts(x)).cloned().collect();
         let mut at: HashMap<String, (usize, usize)> = HashMap::new();
         for (i, song) in self.songs.iter().enumerate() {
@@ -103,7 +123,45 @@ impl Store {
             dir: self.dir.join("history"),
             runs,
             charts,
+            done,
+            known: known.clone(),
         }
+    }
+
+    fn done_well(&mut self, known: &HashMap<String, f64>) -> Vec<Done> {
+        let lines: Vec<(String, f64)> = self
+            .past()
+            .iter()
+            .rev()
+            .filter(|x| !x.failed && x.etterna >= WELL && !x.mods.noholds)
+            .map(|x| (x.key.clone(), x.rate))
+            .collect();
+        let mut at: HashMap<String, (usize, usize)> = HashMap::new();
+        for (i, song) in self.songs.iter().enumerate() {
+            for c in 0..song.charts.len() {
+                at.insert(Store::key(song, c), (i, c));
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut done = vec![];
+        for (key, rate) in lines {
+            let Some(&(i, c)) = at.get(&key) else { continue };
+            let chart = &self.songs[i].charts[c];
+            let name = format!("{rate:.2} {} {key}", chart.notes.len());
+            if done.len() < 200 && seen.insert(name.clone()) {
+                done.push(Done {
+                    keys: chart.keys,
+                    rate,
+                    notes: if known.contains_key(&name) {
+                        vec![]
+                    } else {
+                        chart.notes.clone()
+                    },
+                    name,
+                })
+            }
+        }
+        done
     }
 }
 
@@ -175,6 +233,20 @@ impl Work {
         }
         if !all.is_empty() {
             player.skills = msd::player(&all)
+        }
+        let mut stars: HashMap<usize, Vec<f64>> = HashMap::new();
+        player.known = self.known;
+        for x in self.done {
+            let hard = player
+                .known
+                .entry(x.name)
+                .or_insert_with(|| crate::rating::stars(&x.notes, x.keys, x.rate));
+            stars.entry(x.keys).or_default().push(*hard)
+        }
+        for (keys, mut l) in stars {
+            l.sort_by(|a, b| b.total_cmp(a));
+            l.truncate(HARDEST);
+            player.stars.insert(keys, l.iter().sum::<f64>() / l.len() as f64);
         }
         player
     }

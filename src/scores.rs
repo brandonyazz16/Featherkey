@@ -63,7 +63,10 @@ impl Core {
             return;
         }
         (self.rating, self.rated) = (true, now);
-        let (work, tx) = (self.store.as_mut().unwrap().rating_work(), self.news.0.clone());
+        let (work, tx) = (
+            self.store.as_mut().unwrap().rating_work(&self.player.known),
+            self.news.0.clone(),
+        );
         std::thread::spawn(move || {
             let _ = tx.send(News::Rated(Box::new(work.done())));
         });

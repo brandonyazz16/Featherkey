@@ -1,5 +1,6 @@
 //! Makes skins: puts parts of several skins together, and writes them so osu! can use them too.
 use crate::{
+    flat::{png, rows, Flat},
     skin::{self, Kind, Setup, Skin, Slot, Slots, Spec},
     store::{Look, Place, Store},
 };
@@ -1105,19 +1106,178 @@ pub fn export(st: &Store, s: &Arc<Skin>, game: To, to: &Path) -> Result<(), Stri
     let files = if game == To::AsItWas {
         let changed = s.kind == Kind::Osu && s.made_here();
         if changed {
-            made_for(&Source::new(st, s), game, &making, st.settings.line_up)?
+            made_for(&Source::new(st, s), game, &making, st.settings.line_up, false)?
         } else {
             unpacked(s)?
         }
     } else {
-        made_for(&Source::for_game(st, s, Some(game)), game, &making, st.settings.line_up)?
+        let source = Source::for_game(st, s, Some(game));
+        made_for(&source, game, &making, st.settings.line_up, st.settings.even_holds)?
     };
     write_zip(to, &files)
 }
 
+/// Changes the ends of holds in an osu! skin, so what you see of them reaches the middle of the receptor at the moment
+/// to let go. osu! runs the body up to that point and the picture of the end from there down to where a note's bottom
+/// would be, and neither can be moved. So it is the pictures that change.
+fn even_ends(skin: &Skin, files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+    let mut lines: Vec<(usize, String, String)> = vec![];
+    for keys in 4..=7 {
+        let flat = Flat::new(skin, keys);
+        for lane in 0..keys {
+            let new = even_end(&flat, lane);
+            for (end, pictures) in [("T", new.0), ("L", new.1)] {
+                if pictures.is_empty() {
+                    continue;
+                }
+                let name = format!("fk/e{keys}{lane}{end}");
+                let many = pictures.len() > 1;
+                for (i, picture) in pictures.iter().enumerate() {
+                    let frame = if many { format!("-{i}") } else { String::new() };
+                    files.push((format!("{name}{frame}.png"), png(picture)?))
+                }
+                lines.push((keys, format!("NoteImage{lane}{end}: "), name.replace('/', "\\")))
+            }
+        }
+    }
+    let Some(ini) = files.iter_mut().find(|f| f.0 == "skin.ini") else {
+        return Ok(());
+    };
+    let mut keys = 0;
+    let text: Vec<String> = text_of(&ini.1)
+        .lines()
+        .map(|line| {
+            if let Some(k) = line.strip_prefix("Keys: ") {
+                keys = k.trim().parse().unwrap_or(0)
+            }
+            let new = lines.iter().find(|x| x.0 == keys && line.starts_with(&x.1));
+            new.map_or(line.to_string(), |x| format!("{}{}", x.1, x.2))
+        })
+        .collect();
+    ini.1 = text.join("\r\n").into_bytes();
+    Ok(())
+}
+
+fn text_of(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// The new pictures for the end and for the body of a hold, or none of them when they can stay the same.
+fn even_end(flat: &Flat, lane: usize) -> (Vec<RgbaImage>, Vec<RgbaImage>) {
+    let same = (vec![], vec![]);
+    let half = flat
+        .first(&format!("head{lane}"))
+        .map_or(flat.column, |head| flat.high(&head))
+        / 2.;
+    let bodies = flat.all(&format!("body{lane}"));
+    let mut tails = flat.all(&format!("tail{lane}"));
+    if flat.set.flip {
+        tails
+            .iter_mut()
+            .for_each(|t| imageops::flip_vertical_in_place(&mut t.0))
+    }
+    // how far below the point where it should end each of them starts; above it is less than 0
+    let body = bodies.first().and_then(|b| {
+        let empty = if flat.set.body == 1 { rows(&b.0)?.0 } else { 0. };
+        Some(empty * b.2 / b.1 * flat.column)
+    });
+    let tail = tails
+        .iter()
+        .filter_map(|t| Some(half - flat.high(t) * (1. - rows(&t.0)?.0)))
+        .min_by(f32::total_cmp);
+    let off = body.unwrap_or(f32::INFINITY).min(tail.unwrap_or(f32::INFINITY));
+    if !off.is_finite() || off.abs() < 0.5 {
+        return same;
+    }
+    let pointing = |mut picture: RgbaImage| {
+        if flat.set.flip {
+            imageops::flip_vertical_in_place(&mut picture)
+        }
+        picture
+    };
+    if off > 0. {
+        // it ends early: less air above the body, and more under the end
+        let bodies = bodies.iter().map(|b| {
+            let (w, h) = b.0.dimensions();
+            let cut = ((off * w as f32 / flat.column).round() as u32).min(h - 1);
+            imageops::crop_imm(&b.0, 0, cut, w, h - cut).to_image()
+        });
+        let tails = tails.iter().map(|t| {
+            let (w, h) = t.0.dimensions();
+            let more = (off / flat.high(t) * h as f32).round() as u32;
+            let mut picture = RgbaImage::new(w, h + more);
+            imageops::replace(&mut picture, &t.0, 0, 0);
+            pointing(picture)
+        });
+        return (
+            tails.collect(),
+            if flat.set.body == 1 { bodies.collect() } else { vec![] },
+        );
+    }
+    // it ends late: the end moves down over the body, and hides the corners of it with the color of the lane
+    let Some(under) = bodies
+        .first()
+        .filter(|_| flat.set.back_alpha * flat.look.lane_solid > 99.)
+    else {
+        return same;
+    };
+    let under = match rows(&under.0) {
+        Some((from, to)) => {
+            let (w, h) = under.0.dimensions();
+            let (from, to) = ((from * h as f32) as u32, (to * h as f32) as u32);
+            let high = (to - from).clamp(1, w);
+            imageops::crop_imm(&under.0, 0, from + (to - from - high) / 2, w, high).to_image()
+        }
+        None => return same,
+    };
+    let across = |picture: &RgbaImage, y: u32| {
+        let seen = (0..picture.width()).filter(|&x| picture.get_pixel(x, y.min(picture.height() - 1))[3] > 60);
+        seen.count() as f32 / picture.width() as f32
+    };
+    let thin = across(&under, under.height() / 2);
+    let mut new = vec![];
+    for t in &tails {
+        const SHARP: f32 = 4.;
+        let (wide, high) = (
+            (flat.column * SHARP).round() as u32,
+            (flat.high(t) * SHARP).round() as u32,
+        );
+        let mut end = soft(&t.0, wide.max(1), high.clamp(1, 4096));
+        let half = ((half * SHARP).round() as u32).max(1);
+        let mut seam = end.height().saturating_sub(half);
+        // a circle on a thin body would lose its lower half
+        let below = (seam + half / 4..end.height())
+            .map(|y| across(&end, y))
+            .fold(0., f32::max);
+        if below > thin + 0.15 {
+            return same;
+        }
+        let top = rows(&end).map_or(0, |x| (x.0 * end.height() as f32).round() as u32);
+        let above = seam.saturating_sub(top);
+        if above > half {
+            // too long for the room it has
+            let z = half as f32 / above as f32;
+            end = soft(&end, wide.max(1), ((end.height() as f32 * z).round() as u32).max(1));
+            seam = (seam as f32 * z).round() as u32
+        }
+        let picture = crate::to_quaver::tucked(&end, &under, seam, half, flat.look.lane_color);
+        let picture = imageops::crop_imm(&picture, 0, 0, picture.width(), half.min(picture.height())).to_image();
+        new.push(pointing(picture))
+    }
+    (new, vec![])
+}
+
 /// The files a game gets for a skin. It becomes an osu! skin first, in the folder `making`, so the other two only
 /// have one kind of skin to start from.
-pub fn made_for(source: &Source, game: To, making: &Path, line_up: bool) -> Result<Vec<(String, Vec<u8>)>, String> {
+///
+/// `line_up` puts receptors where the notes are, and `even` makes what you see of a hold end at the moment to let go.
+pub fn made_for(
+    source: &Source,
+    game: To,
+    making: &Path,
+    line_up: bool,
+    even: bool,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
     let _ = fs::remove_dir_all(making);
     let name = &source.skin.name;
     let make = |folder: &str, parts: &[&'static str], color: usize| {
@@ -1130,7 +1290,11 @@ pub fn made_for(source: &Source, game: To, making: &Path, line_up: bool) -> Resu
     let done = (|| {
         let whole = make("whole", &PARTS.map(|p| p.0), 0)?;
         if matches!(game, To::Osu | To::AsItWas) {
-            return unpacked(&whole);
+            let mut files = unpacked(&whole)?;
+            if even && game == To::Osu {
+                even_ends(&whole, &mut files)?
+            }
+            return Ok(files);
         }
         // osu! has no beat colors, so each one becomes a skin of its own on the way
         let colored = (4..=7).zip(&source.looks).any(|(k, look)| {
@@ -1146,7 +1310,7 @@ pub fn made_for(source: &Source, game: To, making: &Path, line_up: bool) -> Resu
         };
         let files = match game {
             To::Quaver => crate::to_quaver::skin(&whole, &colors, &source.looks)?,
-            _ => crate::to_etterna::skin(&whole, &colors)?,
+            _ => crate::to_etterna::skin(&whole, &colors, even)?,
         };
         Ok(files.0)
     })();
