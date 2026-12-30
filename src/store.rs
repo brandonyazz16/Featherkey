@@ -381,6 +381,9 @@ pub struct Settings {
     pub pinned: Vec<String>,
     pub folders: Vec<String>,
     pub folder_of: HashMap<String, String>,
+    /// Songs that came as one: which song they belong to, and what all of them are called. Folders, stars and pins
+    /// are kept for that one.
+    pub together: HashMap<String, (String, String)>,
     pub open: String,
     pub song: String,
     pub pick: usize,
@@ -443,6 +446,7 @@ impl Default for Settings {
             pinned: vec![],
             folders: vec![],
             folder_of: HashMap::new(),
+            together: HashMap::new(),
             open: String::new(),
             song: String::new(),
             pick: 1,
@@ -638,6 +642,13 @@ impl Settings {
                 }
             }
         }
+        if let Some(w) = v["together"].as_object() {
+            for (k, x) in w {
+                if let (Some(a), Some(b)) = (x[0].as_str(), x[1].as_str()) {
+                    self.together.entry(k.clone()).or_insert((a.into(), b.into()));
+                }
+            }
+        }
         if let Some(x) = v["open"].as_str() {
             if self.open.is_empty() {
                 self.open = x.into()
@@ -663,7 +674,7 @@ impl Settings {
         Self::note_look(&mut looks, self);
         o.remove("ui");
         let d = &self.video;
-        let add = json!({ "speed": self.speed, "rate": self.rate, "judge": self.judge, "rel": self.timed_releases, "offset": self.offset, "vol": self.volume, "menuSong": self.menu_song, "backTitle": self.back_menu, "backWide": self.back_wide, "backPlay": self.back_play, "keys": self.keys.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(), "mods": m, "looks": looks, "skin": self.skin, "even": self.even_holds, "fit": self.line_up, "boxes": self.boxes, "keepPitch": self.keep_pitch, "blockWindowsKey": self.no_win, "panelWide": self.panel.0, "panelLeft": self.panel.1, "showJudges": self.show_judges, "updates": self.updates, "notNow": self.not_now, "accuracy": if self.osu_acc { "osu" } else { "etterna" }, "bestOsu": self.best_osu, "difficulty": if self.etterna { "etterna" } else { "osu" }, "mine": MINES[self.mine].0, "star": self.starred, "pin": self.pinned, "folders": self.folders, "where": self.folder_of, "open": self.open, "song": self.song, "pick": self.pick, "best": self.best,
+        let add = json!({ "speed": self.speed, "rate": self.rate, "judge": self.judge, "rel": self.timed_releases, "offset": self.offset, "vol": self.volume, "menuSong": self.menu_song, "backTitle": self.back_menu, "backWide": self.back_wide, "backPlay": self.back_play, "keys": self.keys.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(), "mods": m, "looks": looks, "skin": self.skin, "even": self.even_holds, "fit": self.line_up, "boxes": self.boxes, "keepPitch": self.keep_pitch, "blockWindowsKey": self.no_win, "panelWide": self.panel.0, "panelLeft": self.panel.1, "showJudges": self.show_judges, "updates": self.updates, "notNow": self.not_now, "accuracy": if self.osu_acc { "osu" } else { "etterna" }, "bestOsu": self.best_osu, "difficulty": if self.etterna { "etterna" } else { "osu" }, "mine": MINES[self.mine].0, "star": self.starred, "pin": self.pinned, "folders": self.folders, "where": self.folder_of, "together": self.together, "open": self.open, "song": self.song, "pick": self.pick, "best": self.best,
             "video": { "screen": match d.screen { Screen::Windowed => "windowed", Screen::Borderless => "borderless", Screen::Fullscreen => "fullscreen" }, "monitor": d.monitor, "mode": d.mode, "vsync": d.sync == Sync::VSync, "cap": d.cap, "menuCap": d.menu_cap, "zoom": d.zoom, "fps": d.fps, "vulkan": d.vulkan } });
         for (k, v) in add.as_object().unwrap() {
             o.insert(k.clone(), v.clone());
@@ -960,9 +971,9 @@ impl Store {
         if old {
             s.fill_osu()
         }
-        // 1.0.21 tried it too, but missed files with long names
-        if s.settings.rest.get("sets").and_then(|x| x.as_u64()) != Some(2) {
-            Arc::make_mut(&mut s.settings.rest).insert("sets".into(), 2.into());
+        // 1.0.21 missed files with long names, and before 1.0.25 they got a folder
+        if s.settings.rest.get("sets").and_then(|x| x.as_u64()) != Some(3) {
+            Arc::make_mut(&mut s.settings.rest).insert("sets".into(), 3.into());
             s.tidy_sets();
             s.save()
         }
@@ -1218,7 +1229,29 @@ impl Store {
     }
 
     pub fn folder_of(&self, s: &Song) -> String {
-        self.settings.folder_of.get(&s.id).cloned().unwrap_or(s.pack.clone())
+        let l = &self.settings.folder_of;
+        l.get(self.whole(&s.id))
+            .or(l.get(&s.id))
+            .cloned()
+            .unwrap_or(s.pack.clone())
+    }
+
+    /// The song this one is a part of. Most are their own.
+    pub fn whole<'a>(&'a self, id: &'a str) -> &'a str {
+        self.settings.together.get(id).map_or(id, |x| &x.0)
+    }
+
+    /// Every song that came together with this one, and itself.
+    pub fn members(&self, i: usize) -> Vec<usize> {
+        let whole = self.whole(&self.songs[i].id);
+        (0..self.songs.len())
+            .filter(|&j| self.whole(&self.songs[j].id) == whole)
+            .collect()
+    }
+
+    /// The title in the list, which songs that came together share.
+    pub fn big_title<'a>(&'a self, s: &'a Song) -> &'a str {
+        self.settings.together.get(&s.id).map_or(&s.title, |x| &x.1)
     }
     // ---- scores
     /// The game a song came from, by the files it was made of: 0 yours or built in, 1 osu!, 2 Etterna, 3 Quaver.
@@ -1541,6 +1574,10 @@ impl Store {
         }
         if let Some(w) = sort["where"].as_object() {
             sort["where"] = Value::Object(w.iter().map(|(k, v)| (id(k), v.clone())).collect())
+        }
+        if let Some(w) = sort["together"].as_object() {
+            let new = |(k, v): (&String, &Value)| (id(k), json!([id(v[0].as_str().unwrap_or("")), v[1]]));
+            sort["together"] = Value::Object(w.iter().map(new).collect())
         }
         self.settings.sorting(&sort);
         for (i, r) in book["skins"].as_array().unwrap_or(&empty).iter().enumerate() {

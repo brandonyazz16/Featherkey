@@ -505,7 +505,7 @@ pub struct Want {
     pub scores: bool,
 }
 
-const SORTING: [&str; 7] = ["star", "pin", "where", "folders", "open", "song", "pick"];
+const SORTING: [&str; 8] = ["star", "pin", "where", "together", "folders", "open", "song", "pick"];
 /// Everything in one .zip.
 pub fn backup(st: &Store, w: Want, to: &Path, say: &mut dyn FnMut(String)) -> Result<String, String> {
     let part = to.with_extension("part");

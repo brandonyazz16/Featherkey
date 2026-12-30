@@ -1179,11 +1179,16 @@ impl Store {
 
     /// Charts sit beside their audio, so the folder and the audio name decide which charts belong together.
     fn add_songs(&mut self, list: Vec<Item>, say: &mut dyn FnMut(String)) -> String {
+        /// A song that came with others in one beatmap: its own name, what all of them are called, and which beatmap.
+        struct Set {
+            name: String,
+            big: String,
+            key: String,
+        }
         struct Group {
             key: String,
             title: String,
-            /// Its own name and folder, when it came with others.
-            set: Option<(String, String)>,
+            set: Option<Set>,
             artist: String,
             audio: usize,
             art: [Option<usize>; 2],
@@ -1339,12 +1344,15 @@ impl Store {
         let total = groups.len();
         let home_of = |g: &Group| dir_of(&g.from[0].0).to_string();
         let packs: HashSet<(String, String)> = groups.iter().map(|g| (g.pack.clone(), home_of(g))).collect();
-        // songs that came as one, by the folder their files were in
-        let mut sets: HashMap<String, Vec<usize>> = HashMap::new();
+        // songs that came as one: from the same folder, and the same beatmap if the files say so
+        let mut sets: HashMap<(String, String), Vec<usize>> = HashMap::new();
         for (i, g) in groups.iter().enumerate() {
-            sets.entry(home_of(g)).or_default().push(i)
+            let number = crate::sets::number(&g.from[0].1).filter(|x| x.parse::<i64>().is_ok());
+            sets.entry((home_of(g), number.unwrap_or_default()))
+                .or_default()
+                .push(i)
         }
-        for (dir, l) in sets.into_iter().filter(|x| x.1.len() > 1) {
+        for ((dir, number), l) in sets.into_iter().filter(|x| x.1.len() > 1) {
             let mut titles: Vec<(String, Vec<usize>)> = vec![];
             for i in l {
                 let t = groups[i].title.clone();
@@ -1353,18 +1361,24 @@ impl Store {
                     None => titles.push((t, vec![i])),
                 }
             }
-            let most = titles.iter().max_by_key(|x| x.1.len()).unwrap();
-            let folder = if most.1.len() > 1 {
-                most.0.clone()
-            } else if titles.len() > 2 {
-                let name = dir.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-                clean(name.trim_start_matches(|c: char| c.is_ascii_digit()))
-            } else {
-                continue;
-            };
-            if folder.is_empty() {
+            // loose files, or different songs that only happen to be in one folder
+            if number.is_empty() && (dir.is_empty() || titles.iter().all(|x| x.1.len() < 2)) {
                 continue;
             }
+            // called what most of them are called, or else what the folder is called
+            let most = titles.iter().map(|x| x.1.len()).max().unwrap();
+            let big = if most > 1 || titles.len() == 2 {
+                titles.iter().find(|x| x.1.len() == most).unwrap().0.clone()
+            } else {
+                let name = dir.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+                let name = clean(name.trim_start_matches(|c: char| c.is_ascii_digit()));
+                if name.is_empty() {
+                    titles[0].0.clone()
+                } else {
+                    name
+                }
+            };
+            let key = format!("{dir} {number}");
             for (title, l) in titles {
                 let charts: Vec<Vec<String>> = l
                     .iter()
@@ -1376,10 +1390,16 @@ impl Store {
                     vec![title]
                 };
                 for (i, name) in l.into_iter().zip(names) {
-                    groups[i].set = Some((name, folder.clone()))
+                    groups[i].set = Some(Set {
+                        name,
+                        big: big.clone(),
+                        key: key.clone(),
+                    })
                 }
             }
         }
+        // the song each of those belongs to
+        let mut whole: HashMap<String, String> = HashMap::new();
         for (i, mut g) in groups.into_iter().enumerate() {
             say(format!("Adding {} of {total}", i + 1));
             let audio = &list[g.audio];
@@ -1406,10 +1426,14 @@ impl Store {
                     && s.audio.as_ref().and_then(|a| fs::read(a).ok()) == audio.bytes().ok()
             });
             let fresh = at.is_none();
+            if let (Some(i), Some(set)) = (at, &g.set) {
+                let id = self.whole(&self.songs[i].id).to_string();
+                whole.entry(set.key.clone()).or_insert(id);
+            }
             let mut home = match at {
                 Some(i) => self.songs[i].clone(),
                 None => {
-                    let name = g.set.as_ref().map_or(&g.title, |x| &x.0).clone();
+                    let name = g.set.as_ref().map_or(&g.title, |x| &x.name).clone();
                     let t = self.free_title(&g.title, name, None);
                     let end = l
                         .iter()
@@ -1509,11 +1533,15 @@ impl Store {
                     None if alone => String::new(),
                     None => clean(&g.pack).replace(['/', '\\'], "-"),
                 };
-                let p = match &g.set {
-                    Some((_, folder)) => crate::sets::inside(&p, folder),
-                    None => p,
-                };
-                self.settings.folder_of.insert(home.id.clone(), p);
+                let mut id = home.id.clone();
+                if let Some(set) = &g.set {
+                    id = whole.entry(set.key.clone()).or_insert(id).clone();
+                    let l = &mut self.settings.together;
+                    // one that was alone until now
+                    l.entry(id.clone()).or_insert((id.clone(), set.big.clone()));
+                    l.insert(home.id.clone(), (id.clone(), set.big.clone()));
+                }
+                self.settings.folder_of.entry(id).or_insert(p);
                 new += 1
             }
             added_all += added;

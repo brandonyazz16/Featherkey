@@ -97,16 +97,16 @@ impl Core {
                     add("Play", Act::Do(What::Play(false)));
                     add("Watch autoplay", Act::Do(What::Play(true)));
                     add("Edit chart", Act::Do(What::Edit));
-                    let on = has(&set.starred, &s.id);
+                    let on = has(&set.starred, st.whole(&s.id));
                     add(if on { "Remove star" } else { "Star" }, Act::Do(What::Star));
-                    let on = has(&set.pinned, &s.id);
+                    let on = has(&set.pinned, st.whole(&s.id));
                     add(if on { "Unpin" } else { "Pin to the top" }, Act::Do(What::Pin));
                     add("Move to folder", Act::Go(Page::Folders));
                     add("Export", Act::Go(Page::Export));
                     if s.id.starts_with("own") {
                         add("Delete song", Act::Do(What::Delete))
                     }
-                    s.title.clone()
+                    st.big_title(s).to_string()
                 }
                 Ctx::Chart(i, j) | Ctx::More(i, j) => {
                     let s = &st.songs[*i];
@@ -406,7 +406,7 @@ impl Core {
     fn put_in(&mut self, what: &Ctx, f: String) {
         match what {
             Ctx::Song(i) | Ctx::Chart(i, _) | Ctx::More(i, _) => {
-                let id = self.st().songs[*i].id.clone();
+                let id = self.st().whole(&self.st().songs[*i].id).to_string();
                 self.set().folder_of.insert(id, f);
                 self.open_to(*i);
                 self.save();
@@ -428,13 +428,11 @@ impl Core {
         match (what, d) {
             (Ctx::Song(_) | Ctx::Chart(..), What::Play(auto)) => self.start(auto),
             (Ctx::Song(_) | Ctx::Chart(..), What::Edit) => self.edit_soon(),
-            (Ctx::Song(i), What::Star | What::Pin) => {
-                let id = self.st().songs[i].id.clone();
-                self.mark(d == What::Star, id)
-            }
+            (Ctx::Song(i), What::Star | What::Pin) => self.mark_song(d == What::Star, i),
             (Ctx::Song(i), What::Delete) | (Ctx::More(i, _), What::DeleteSong) => {
-                let t = self.st().songs[i].title.clone();
-                self.delete_songs(vec![i], t)
+                let st = self.st();
+                let (l, t) = (st.members(i), st.big_title(&st.songs[i]).to_string());
+                self.delete_songs(l, t)
             }
             (Ctx::Chart(i, j) | Ctx::More(i, j), What::Delete) => self.delete_chart(i, j),
             (Ctx::More(..), What::Keys(k)) => self.new_chart(k),

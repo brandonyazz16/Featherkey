@@ -1,3 +1,7 @@
+## 1.0.25
+A beatmap with several songs is one song in the list now, with all of its difficulties under it. Each keeps its own music, picture and scores.
+A song with one chart is a single bar, with its difficulty and your best on it.
+
 ## 1.0.24
 Last run and Best run in the menu look like the end screen now, with the score of the run.
 

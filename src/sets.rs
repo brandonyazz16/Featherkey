@@ -1,5 +1,5 @@
 //! Songs that belong together: one beatmap can have a different song for every difficulty, all with the same title.
-//! Those get a folder with that title, and are named after their difficulties.
+//! The list shows those as one song. Each is named after its difficulties, and keeps its own music, picture and scores.
 use crate::{
     history::Line,
     store::{put, Store},
@@ -47,20 +47,22 @@ fn shared(l: &[String]) -> String {
     }
 }
 
-/// A folder in a folder, unless it is that one already.
-pub fn inside(folder: &str, name: &str) -> String {
-    let name = name.replace(['/', '\\'], "-");
-    if folder.is_empty() {
-        name
-    } else if folder.rsplit('/').next() == Some(name.as_str()) {
-        folder.into()
-    } else {
-        format!("{folder}/{name}")
-    }
+/// Which beatmap a file is from: its number if it has one, or else who made it.
+pub fn number(text: &str) -> Option<String> {
+    let find = Regex::new(r"(?m)^\s*(BeatmapSetID|MapSetId|Creator)\s*:\s*(.+?)\s*$").unwrap();
+    let all: Vec<(String, String)> = find
+        .captures_iter(text)
+        .map(|c| (c[1].to_string(), c[2].to_string()))
+        .collect();
+    let number = all
+        .iter()
+        .find(|x| x.0 != "Creator" && x.1.parse::<i64>().map_or(false, |n| n > 0));
+    number.or(all.iter().find(|x| x.0 == "Creator")).map(|x| x.1.clone())
 }
 
 impl Store {
-    /// Sorts out songs from before this, that were only numbered. Happens once, and for old backups. Scores move along.
+    /// Puts songs from before this together, that were only numbered or in a folder. Happens once, and for old backups.
+    /// Scores move along.
     pub(crate) fn tidy_sets(&mut self) {
         self.name_files();
         let mut sets: HashMap<[String; 3], Vec<usize>> = HashMap::new();
@@ -71,11 +73,6 @@ impl Store {
             } else {
                 &s.original_title
             };
-            // only the ones that were numbered, not what you named yourself
-            let number = s.title.strip_prefix(title.as_str()).map(|x| x.trim_start());
-            if !number.map_or(false, |x| x.is_empty() || x.parse::<u32>().is_ok()) {
-                continue;
-            }
             // only songs that share a title are worth reading
             if !self.songs.iter().any(|x| x.original_title == *title) {
                 continue;
@@ -91,15 +88,28 @@ impl Store {
         }
         let mut moved: HashMap<String, String> = HashMap::new();
         for ([title, ..], l) in sets.into_iter().filter(|x| x.1.len() > 1) {
+            let whole = self.whole(&self.songs[l[0]].id).to_string();
+            if l.iter().all(|&i| {
+                self.settings
+                    .together
+                    .get(&self.songs[i].id)
+                    .map_or(false, |x| x.0 == whole)
+            }) {
+                continue;
+            }
+            self.join(&l, &title);
             let charts: Vec<Vec<String>> = l
                 .iter()
                 .map(|&i| self.songs[i].charts.iter().map(|c| c.name.clone()).collect())
                 .collect();
             let new = names(&title, &charts);
             for (&i, name) in l.iter().zip(new) {
-                let folder = inside(&self.folder_of(&self.songs[i]), &title);
-                self.settings.folder_of.insert(self.songs[i].id.clone(), folder);
                 let old = self.songs[i].title.clone();
+                // only the ones that were numbered, not what you named yourself
+                let end = old.strip_prefix(title.as_str()).map(|x| x.trim_start());
+                if !end.map_or(false, |x| x.is_empty() || x.parse::<u32>().is_ok()) {
+                    continue;
+                }
                 let name = self.free_title(&title, name, Some(i));
                 if name == old {
                     continue;
@@ -122,6 +132,42 @@ impl Store {
         if !moved.is_empty() {
             self.move_scores(&moved)
         }
+    }
+
+    /// Makes these one song in the list.
+    fn join(&mut self, l: &[usize], title: &str) {
+        let ids: Vec<String> = l.iter().map(|&i| self.songs[i].id.clone()).collect();
+        // the folder they had for themselves goes away
+        let was = self.folder_of(&self.songs[l[0]]);
+        let own = was.rsplit('/').next() == Some(title.replace(['/', '\\'], "-").as_str())
+            && self
+                .songs
+                .iter()
+                .all(|s| ids.contains(&s.id) || self.folder_of(s) != was);
+        let to = if own {
+            was.rsplit_once('/').map_or("", |x| x.0).to_string()
+        } else {
+            was.clone()
+        };
+        let s = &mut self.settings;
+        if own {
+            s.folders.retain(|x| *x != was);
+            s.pinned.retain(|x| x.strip_prefix("pack:") != Some(&was));
+            if s.open == was {
+                s.open = to.clone()
+            }
+        }
+        for list in [&mut s.starred, &mut s.pinned] {
+            if list.iter().any(|x| ids.contains(x)) {
+                list.retain(|x| !ids.contains(x));
+                list.push(ids[0].clone())
+            }
+        }
+        for id in &ids {
+            s.folder_of.remove(id);
+            s.together.insert(id.clone(), (ids[0].clone(), title.to_string()));
+        }
+        s.folder_of.insert(ids[0].clone(), to);
     }
 
     /// Files with long names used to lose their ending, and with it what game they are from.
@@ -179,21 +225,13 @@ impl Store {
 
     /// Which beatmap a song came with: its number, or who made it.
     fn set_of(&self, id: &str) -> Option<String> {
-        let find = Regex::new(r"(?m)^\s*(BeatmapSetID|MapSetId|Creator)\s*:\s*(.+?)\s*$").unwrap();
         for f in fs::read_dir(self.song_dir(id).join("source")).ok()?.flatten() {
             let path = f.path();
             if !path.extension().map_or(false, |x| x == "osu" || x == "qua") {
                 continue;
             }
             let text = String::from_utf8_lossy(&fs::read(path).ok()?).to_string();
-            let all: Vec<(String, String)> = find
-                .captures_iter(&text)
-                .map(|c| (c[1].to_string(), c[2].to_string()))
-                .collect();
-            let number = all
-                .iter()
-                .find(|x| x.0 != "Creator" && x.1.parse::<i64>().map_or(false, |n| n > 0));
-            return number.or(all.iter().find(|x| x.0 == "Creator")).map(|x| x.1.clone());
+            return number(&text);
         }
         None
     }

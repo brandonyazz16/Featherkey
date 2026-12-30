@@ -78,7 +78,11 @@ fn every_difficulty_keeps_its_own_song() {
     let read = s.songs[had..].iter().all(|x| s.od(x, &x.charts[0]) == 5.);
     assert!(read, "the files can't be read back");
     // they came together, so they stay together
-    assert!(s.songs[had..].iter().all(|x| s.folder_of(x) == "Dan"));
+    assert!(s.songs[had..]
+        .iter()
+        .all(|x| s.folder_of(x).is_empty() && s.big_title(x) == "Dan"));
+    assert_eq!(s.members(had + 1), (had..had + 4).collect::<Vec<_>>());
+    assert_eq!(s.members(0), [0]);
     let mut titles: Vec<&str> = s.songs[had..].iter().map(|x| x.title.as_str()).collect();
     titles.sort();
     assert_eq!(titles, ["Another", "First", "Second", "Third"]);
@@ -157,17 +161,38 @@ fn old_ones_are_sorted_out(home: &std::path::Path) {
         "history/list.txt",
         (line("a", "Pack|4|Greedoom") + "\n" + &line("b", "Pack 4|4|Other") + "\n").as_bytes(),
     );
-    for _ in 0..2 {
+    for round in 0..3 {
+        if round == 2 {
+            // how 1.0.24 left it: named, but in a folder, each with stars of its own
+            let mut s = Store::open();
+            s.settings.together.clear();
+            for n in 1..4 {
+                s.settings.folder_of.insert(format!("own:77-{n}"), "Mine/Pack".into());
+            }
+            s.settings.starred = vec!["own:77-2".into(), "own:77-3".into()];
+            std::sync::Arc::make_mut(&mut s.settings.rest).insert("sets".into(), 2.into());
+            s.save()
+        }
         let mut s = Store::open();
-        let mut l: Vec<(String, String)> = s.songs[1..].iter().map(|x| (x.title.clone(), s.folder_of(x))).collect();
-        l.sort();
-        let want = [
-            ("Greedoom", "Pack"),
-            ("Last one", "Pack"),
-            ("Pack", "Pack"),
-            ("Pack 4", ""),
-        ];
-        assert_eq!(l, want.map(|x| (x.0.to_string(), x.1.to_string())));
+        let l = |s: &Store, f: &dyn Fn(&featherkey::chart::Song) -> String| -> Vec<String> {
+            let mut l: Vec<String> = s.songs[1..].iter().map(f).collect();
+            l.sort();
+            l
+        };
+        let of = if round == 2 { "Mine" } else { "" };
+        assert_eq!(
+            l(&s, &|x| format!("{}|{}|{}", x.title, s.big_title(x), s.folder_of(x))),
+            [
+                format!("Greedoom|Pack|{of}"),
+                format!("Last one|Pack|{of}"),
+                "Pack 4|Pack 4|".to_string(),
+                format!("Pack|Pack|{of}")
+            ]
+        );
+        if round == 2 {
+            assert_eq!(s.settings.starred, [s.whole("own:77-3")]);
+            assert_eq!(s.all_folders(), ["Mine"])
+        }
         let best: Vec<&str> = s.settings.best.keys().map(|k| k.as_str()).collect();
         assert_eq!(best, ["Greedoom|4|Greedoom", "Pack 4|4|Other", "Pack|4|Pack|m:cover"]);
         assert_eq!(s.settings.song, "Last one");

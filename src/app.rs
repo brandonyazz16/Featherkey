@@ -101,6 +101,7 @@ enum News {
     Rated(Box<crate::player::Player>),
     Update(crate::update::Found),
     Worth(f64, Option<f32>),
+    Hard(String, f64),
     /// The answer to "Check for updates".
     Checked(Result<Option<crate::update::Found>, String>),
     Updated(Result<PathBuf, String>),
@@ -111,7 +112,10 @@ enum News {
 #[derive(Clone)]
 enum What {
     Pack(String, usize, bool),
+    /// One with a single chart is its own chart.
     Song(usize),
+    /// Songs that came as one, with their charts under it.
+    Set(Vec<usize>),
     Chart(usize, usize),
 }
 
@@ -264,6 +268,8 @@ struct Core {
     side: (Option<Instant>, u64),
     ticked: HashSet<String>,
     skin_query: String,
+    /// The difficulties being worked out.
+    working: HashSet<String>,
     /// Only the skins with a star are shown.
     skin_star: bool,
     skin_typing: bool,
@@ -472,6 +478,7 @@ impl Core {
             side: (None, 0),
             ticked: HashSet::new(),
             skin_query: String::new(),
+            working: HashSet::new(),
             skin_star: false,
             skin_typing: false,
             skin_scroll: 0.,
@@ -731,8 +738,8 @@ impl Core {
 
     // ---- the list
     fn open_to(&mut self, s: usize) {
-        let id = self.st().songs[s].id.clone();
-        if !self.cfg().pinned.contains(&id) {
+        let st = self.st();
+        if !st.settings.pinned.iter().any(|x| x == st.whole(&st.songs[s].id)) {
             let f = self.st().folder_of(&self.st().songs[s]);
             self.set().open = f
         }
@@ -770,7 +777,7 @@ impl Core {
         let found: Vec<usize> = (0..st.songs.len())
             .filter(|&i| {
                 let s = &st.songs[i];
-                if self.star_only && !st.settings.starred.contains(&s.id) {
+                if self.star_only && !st.settings.starred.iter().any(|x| x == st.whole(&s.id)) {
                     return false;
                 }
                 if f.games != 0 && f.games >> self.games.get(&s.id).copied().unwrap_or(0) & 1 == 0 {
@@ -786,8 +793,9 @@ impl Core {
                     return true;
                 }
                 let t = low(&format!(
-                    "{} {} {} {}",
+                    "{} {} {} {} {}",
                     s.title,
+                    st.big_title(s),
                     s.artist,
                     home[i],
                     s.charts
@@ -801,13 +809,30 @@ impl Core {
             .collect();
         let (pins, rest): (Vec<usize>, Vec<usize>) = found
             .iter()
-            .partition(|&&i| st.settings.pinned.contains(&st.songs[i].id));
+            .partition(|&&i| st.settings.pinned.iter().any(|x| x == st.whole(&st.songs[i].id)));
+        // songs that came as one stand together, as one
+        let units = |l: &[usize]| -> Vec<Vec<usize>> {
+            let mut at: HashMap<&str, usize> = HashMap::new();
+            let mut out: Vec<Vec<usize>> = vec![];
+            for &i in l {
+                let whole = st.whole(&st.songs[i].id);
+                match at.get(whole) {
+                    Some(&n) => out[n].push(i),
+                    None => {
+                        at.insert(whole, out.len());
+                        out.push(vec![i])
+                    }
+                }
+            }
+            out
+        };
+        let (pins, rest) = (units(&pins), units(&rest));
         let all = st.all_folders();
         let (mut rows, mut shown, mut y) = (vec![], vec![], 0f32);
         struct Walk<'a> {
             st: &'a Store,
             home: &'a [String],
-            rest: &'a [usize],
+            rest: &'a [Vec<usize>],
             all: &'a [String],
             core: &'a Core,
             busy: bool,
@@ -815,7 +840,7 @@ impl Core {
 
         fn add(
             w: &Walk,
-            i: usize,
+            unit: &[usize],
             deep: usize,
             seen: bool,
             from: Option<f32>,
@@ -823,32 +848,42 @@ impl Core {
             shown: &mut Vec<usize>,
             y: &mut f32,
         ) {
-            shown.push(i);
+            shown.extend(unit);
             if !seen {
                 return;
             }
-            let s = &w.st.songs[i];
+            let first = &w.st.songs[unit[0]];
+            let whole = w.st.whole(&first.id);
+            let set = w.st.settings.together.contains_key(&first.id);
             let top = *y;
             rows.push(Row {
-                id: format!("s{}", s.id),
-                what: What::Song(i),
+                id: format!("s{whole}"),
+                what: if set {
+                    What::Set(unit.to_vec())
+                } else {
+                    What::Song(unit[0])
+                },
                 y: *y,
                 height: 68.,
                 deep,
                 from,
             });
             *y += 72.;
-            if i == w.core.song {
-                for j in 0..s.charts.len() {
-                    rows.push(Row {
-                        id: format!("c{}-{j}", s.id),
-                        what: What::Chart(i, j),
-                        y: *y,
-                        height: 48.,
-                        deep,
-                        from: Some(top + 10.),
-                    });
-                    *y += 51.
+            // a single chart needs no row of its own
+            if unit.contains(&w.core.song) && (set || first.charts.len() > 1) {
+                for &i in unit {
+                    let s = &w.st.songs[i];
+                    for j in 0..s.charts.len() {
+                        rows.push(Row {
+                            id: format!("c{}-{j}", s.id),
+                            what: What::Chart(i, j),
+                            y: *y,
+                            height: 48.,
+                            deep,
+                            from: Some(top + 10.),
+                        });
+                        *y += 51.
+                    }
                 }
                 *y += 8.
             }
@@ -868,7 +903,7 @@ impl Core {
             let mut kids: Vec<&String> = w.all.iter().filter(|x| up(x) == p).collect();
             kids.sort_by_key(|x| !pinned(x));
             for k in kids {
-                let n = w.rest.iter().filter(|&&i| inside(&w.home[i], k)).count();
+                let n = w.rest.iter().filter(|u| inside(&w.home[u[0]], k)).count();
                 if w.busy && n == 0 {
                     continue;
                 }
@@ -890,12 +925,12 @@ impl Core {
                     *y += 6.
                 }
             }
-            let mut l: Vec<usize> = w.rest.iter().copied().filter(|&i| w.home[i] == p).collect();
+            let mut l: Vec<&Vec<usize>> = w.rest.iter().filter(|u| w.home[u[0]] == p).collect();
             if !p.is_empty() {
-                l.sort_by_key(|&i| low(&w.st.songs[i].title))
+                l.sort_by_key(|u| low(w.st.big_title(&w.st.songs[u[0]])))
             }
-            for i in l {
-                add(w, i, deep, seen, from, rows, shown, y)
+            for u in l {
+                add(w, u, deep, seen, from, rows, shown, y)
             }
         }
         let w = Walk {
@@ -906,8 +941,8 @@ impl Core {
             core: self,
             busy: self.searching(),
         };
-        for i in pins {
-            add(&w, i, 0, true, None, &mut rows, &mut shown, &mut y)
+        for u in &pins {
+            add(&w, u, 0, true, None, &mut rows, &mut shown, &mut y)
         }
         walk(&w, "", 0, true, None, &mut rows, &mut shown, &mut y);
         let old: HashSet<String> = self.rows.iter().map(|r| r.id.clone()).collect();
@@ -928,6 +963,10 @@ impl Core {
             .rows
             .iter()
             .find(|r| matches!(r.what, What::Chart(s, c) if s == self.song && c == pick))
+            .or(self
+                .rows
+                .iter()
+                .find(|r| matches!(r.what, What::Song(s) if s == self.song)))
             .or(self
                 .rows
                 .iter()
@@ -976,11 +1015,11 @@ impl Core {
             }
             return;
         };
-        if !self
-            .rows
-            .iter()
-            .any(|r| matches!(r.what, What::Song(i) if i == self.song))
-        {
+        if !self.rows.iter().any(|r| match &r.what {
+            What::Song(i) => *i == self.song,
+            What::Set(l) => l.contains(&self.song),
+            _ => false,
+        }) {
             let p = self.pick();
             return self.select(self.song, p);
         }
@@ -1001,11 +1040,28 @@ impl Core {
             return;
         }
         let n = self.shown.len() as i32;
-        let at = self
+        let mut at = self
             .shown
             .iter()
             .position(|&i| i == self.song)
             .map_or(0, |a| a as i32 + d);
+        let st = self.st();
+        let whole = |at: i32| st.whole(&st.songs[self.shown[at.rem_euclid(n) as usize]].id);
+        let here = st.whole(&st.songs[self.song].id);
+        // past the ones that came with this one
+        for _ in 0..n {
+            if whole(at) != here {
+                break;
+            }
+            at += d.signum()
+        }
+        // backwards ends up at the last of the others, so on to their first
+        for _ in 0..n {
+            if d > 0 || whole(at) == here || whole(at - 1) != whole(at) {
+                break;
+            }
+            at -= 1
+        }
         let s = self.shown[at.rem_euclid(n) as usize];
         if s != self.song {
             let a = self.alike(s);
@@ -1020,7 +1076,7 @@ impl Core {
         let st = self.st();
         let h = |i: i32| {
             self.shown.get(i as usize).map(|&s| {
-                if st.settings.pinned.contains(&st.songs[s].id) {
+                if st.settings.pinned.iter().any(|x| x == st.whole(&st.songs[s].id)) {
                     "*".to_string()
                 } else {
                     st.folder_of(&st.songs[s])
@@ -1066,6 +1122,12 @@ impl Core {
         }
         self.pos += d;
         self.goal = self.pos
+    }
+
+    fn mark_song(&mut self, star: bool, i: usize) {
+        let st = self.st();
+        let id = st.whole(&st.songs[i].id).to_string();
+        self.mark(star, id)
     }
 
     fn mark(&mut self, star: bool, id: String) {
@@ -1792,7 +1854,7 @@ impl Core {
             let st = self.st();
             st.songs
                 .iter()
-                .map(|s| (s.id.clone(), st.folder_of(s)))
+                .map(|s| (st.whole(&s.id).to_string(), st.folder_of(s)))
                 .filter(|x| inside(&x.1, a))
                 .collect()
         };
@@ -2079,6 +2141,10 @@ impl Core {
                     if self.scene == Scene::Menu {
                         self.popup = Popup::Update
                     }
+                }
+                News::Hard(k, v) => {
+                    self.working.remove(&k);
+                    self.hard.insert(k, v);
                 }
                 News::Worth(at, v) => {
                     if self.worth.0 == at {
@@ -2542,7 +2608,10 @@ impl Core {
             if self.typing { WHITE } else { LINE },
         );
         if self.query.is_empty() && !self.typing {
-            let n = self.st().songs.len();
+            // songs that came as one count as one
+            let st = self.st();
+            let part = |x: &&crate::chart::Song| st.whole(&x.id) != x.id;
+            let n = (st.songs.len() - st.songs.iter().filter(part).count()).max(1);
             p.text(
                 &format!("Search {n} song{}", if n == 1 { "" } else { "s" }),
                 27.,
@@ -2689,9 +2758,6 @@ impl Core {
                 Align::Center,
             )
         }
-        let levels: Vec<String> = (0..self.st().songs[self.song].charts.len())
-            .map(|j| self.hard(self.song, j).1)
-            .collect();
         for r in &rows {
             let at = self.at.entry(r.id.clone()).or_insert(r.from.unwrap_or(r.y));
             *at += (r.y - *at) * ease;
@@ -2711,10 +2777,16 @@ impl Core {
                 let what = match &r.what {
                     What::Pack(n, ..) => context::Ctx::Pack(n.clone()),
                     What::Song(i) => context::Ctx::Song(*i),
+                    What::Set(l) => context::Ctx::Song(*l.iter().find(|i| **i == self.song).unwrap_or(&l[0])),
                     What::Chart(i, j) => context::Ctx::Chart(*i, *j),
                 };
                 self.open_ctx(what, self.ui.x, self.ui.y)
             }
+            let level = match r.what {
+                What::Song(i) if self.st().songs[i].charts.len() == 1 => self.level(i, 0),
+                What::Chart(i, j) => self.level(i, j),
+                _ => String::new(),
+            };
             let st = self.st();
             match &r.what {
                 What::Pack(name, n, open) => {
@@ -2763,39 +2835,101 @@ impl Core {
                         act = Some((r.what.clone(), k))
                     }
                 }
-                What::Song(i) => {
-                    let s = &st.songs[*i];
-                    let me = *i == self.song;
-                    let rx = snap(x + if me { -36. } else { -52. } + deep - 14. - far * far * 34.);
+                What::Song(_) | What::Set(_) => {
+                    let l = match &r.what {
+                        What::Set(l) => l.clone(),
+                        What::Song(i) => vec![*i],
+                        _ => vec![],
+                    };
+                    let s = &st.songs[l[0]];
+                    let me = l.contains(&self.song);
+                    // with one chart this is the chart too
+                    let only = matches!(r.what, What::Song(_)) && s.charts.len() == 1;
+                    let lit = me && only;
+                    let left = if lit {
+                        -16.
+                    } else if me {
+                        -36.
+                    } else {
+                        -52.
+                    };
+                    let rx = snap(x + left + deep - 14. - far * far * 34.);
                     let rr = rx + w;
-                    p.round(
-                        rx - 10.,
-                        ry,
-                        w + 10.,
-                        r.height,
-                        6.,
-                        if hot { grey(50) } else { grey(38) },
-                    );
-                    let (star, pin) = (st.settings.starred.contains(&s.id), st.settings.pinned.contains(&s.id));
+                    let back = if lit {
+                        WHITE
+                    } else if hot {
+                        grey(50)
+                    } else {
+                        grey(38)
+                    };
+                    p.round(rx - 10., ry, w + 10., r.height, 6., back);
+                    let (col, dim) = if lit { (BLACK, grey(80)) } else { (WHITE, soft) };
+                    let whole = st.whole(&s.id);
+                    let has = |l: &Vec<String>| l.iter().any(|x| x == whole);
+                    let (star, pin) = (has(&st.settings.starred), has(&st.settings.pinned));
+                    let best = if only { st.best(s, 0, st.settings.mods) } else { 0. };
+                    // the icons stand left of the numbers
+                    let room = if only { 142. } else { 56. };
+                    let tw = w - 108. - room - 104.;
+                    p.text_in(st.big_title(s), rx + 108., ry + 25., tw, 21., true, col);
+                    let artist = if l.iter().any(|&i| st.songs[i].artist != s.artist) {
+                        "Various artists"
+                    } else if s.artist.is_empty() {
+                        "Your song"
+                    } else {
+                        &s.artist
+                    };
+                    let under = if only {
+                        format!("{}K {}, {artist}", s.charts[0].keys, s.charts[0].name)
+                    } else {
+                        artist.to_string()
+                    };
+                    p.text_in(&under, rx + 108., ry + 48., tw, 14., false, dim);
                     let len = clock(s.length / st.settings.rate);
-                    p.text_in(&s.title, rx + 108., ry + 25., w - 108. - 160., 21., true, WHITE);
-                    p.text_in(
-                        if s.artist.is_empty() { "Your song" } else { &s.artist },
-                        rx + 108.,
-                        ry + 48.,
-                        w - 108. - 160.,
-                        14.,
-                        false,
-                        soft,
-                    );
-                    p.text(&len, rr - 14., ry + 34., 15., false, soft, Align::Right);
+                    if only {
+                        p.text(&level, rr - 24., ry + 25., 17., true, col, Align::Right);
+                        p.text(&len, rr - 24., ry + 48., 14., false, dim, Align::Right);
+                        if best > 0. {
+                            p.text(
+                                &format!("{best:.2}%"),
+                                rr - 78.,
+                                ry + 25.,
+                                16.,
+                                false,
+                                col,
+                                Align::Right,
+                            )
+                        }
+                    } else {
+                        let n = if matches!(r.what, What::Set(_)) {
+                            let n: usize = l.iter().map(|&i| st.songs[i].charts.len()).sum();
+                            format!("{n} chart{}", if n == 1 { "" } else { "s" })
+                        } else {
+                            len
+                        };
+                        p.text(&n, rr - 14., ry + 34., 15., false, dim, Align::Right)
+                    }
                     let mut k = 0;
                     let show = hot || me;
-                    if (show || pin) && self.icon(p, rr - 96., ry + 12., 40., 44., Icon::Pin, pin, false) && click {
-                        k = 2
-                    }
-                    if (show || star) && self.icon(p, rr - 132., ry + 12., 40., 44., Icon::Star, star, false) && click {
-                        k = 1
+                    let room = if matches!(r.what, What::Set(_)) { 80. } else { room };
+                    for (icon, on, n, bx) in [
+                        (Icon::Pin, pin, 2, rr - room - 40.),
+                        (Icon::Star, star, 1, rr - room - 76.),
+                    ] {
+                        if !show && !on {
+                            continue;
+                        }
+                        let over = self.ui.over(bx, ry + 12., 40., 44.);
+                        let c = match (lit, on || over) {
+                            (true, true) => BLACK,
+                            (true, false) => grey(150),
+                            (false, true) => WHITE,
+                            (false, false) => grey(138),
+                        };
+                        draw_icon(p, icon, bx + 20., ry + 34., c, on);
+                        if over && click {
+                            k = n
+                        }
                     }
                     if click {
                         act = Some((r.what.clone(), k))
@@ -2833,8 +2967,17 @@ impl Core {
                         col,
                         Align::Left,
                     );
-                    p.text_in(&c.name, rx + 150., ry + 24., w - 330., 16., false, col);
-                    p.text(&levels[*j], rr - 24., ry + 24., 16., false, col, Align::Right);
+                    // a song with a title of its own says so
+                    let own = st.settings.together.contains_key(&s.id)
+                        && s.original_title.is_empty()
+                        && s.title != st.big_title(s);
+                    let name = if own {
+                        format!("{}: {}", s.title, c.name)
+                    } else {
+                        c.name.clone()
+                    };
+                    p.text_in(&name, rx + 150., ry + 24., w - 330., 16., false, col);
+                    p.text(&level, rr - 24., ry + 24., 16., false, col, Align::Right);
                     let b = st.best(s, *j, st.settings.mods);
                     if b > 0. {
                         p.text(&format!("{b:.2}%"), rr - 78., ry + 24., 16., false, col, Align::Right)
@@ -2853,16 +2996,28 @@ impl Core {
             Some((What::Pack(n, ..), 0)) => self.toggle(&n),
             Some((What::Pack(n, ..), 2)) => self.mark(false, format!("pack:{n}")),
             Some((What::Pack(n, ..), _)) => self.open_ctx(context::Ctx::Pack(n), self.ui.x, self.ui.y),
-            Some((What::Song(i), k @ 1..=2)) => {
-                let id = self.st().songs[i].id.clone();
-                self.mark(k == 1, id)
-            }
+            Some((What::Song(i), k @ 1..=2)) => self.mark_song(k == 1, i),
+            Some((What::Set(l), k @ 1..=2)) => self.mark_song(k == 1, l[0]),
             Some((What::Song(i), _)) => {
                 if i != self.song {
                     let a = self.alike(i);
                     self.select(i, a)
+                } else if self.st().songs[i].charts.len() == 1 {
+                    self.begin(false)
                 } else {
                     self.centre()
+                }
+            }
+            Some((What::Set(l), _)) => {
+                if l.contains(&self.song) {
+                    self.centre()
+                } else {
+                    // the one with as many keys as you play now
+                    let keys = self.st().songs[self.song].charts[pick].keys;
+                    let has = |i: &&usize| self.st().songs[**i].charts.iter().any(|c| c.keys == keys);
+                    let i = *l.iter().find(has).unwrap_or(&l[0]);
+                    let a = self.alike(i);
+                    self.select(i, a)
                 }
             }
             Some((What::Chart(i, j), _)) => {
@@ -2915,12 +3070,18 @@ impl Core {
         }
         let seen = (self.art_at.elapsed().as_secs_f32() * 6.).min(1.);
         let ts = (w0 * 0.055).clamp(28., 52.);
-        p.text_in(&s.title, x, y + ts * 0.5, w, ts, true, WHITE);
+        p.text_in(self.st().big_title(&s), x, y + ts * 0.5, w, ts, true, WHITE);
         y += ts + 8.;
         let len = self.pcm.as_ref().map_or(s.length, |a| a.seconds());
         p.text_in(
             &format!(
-                "{}{} BPM, {}",
+                "{}{}{} BPM, {}",
+                // which of the songs that came as one
+                if self.st().settings.together.contains_key(&s.id) {
+                    format!("{}, ", s.title)
+                } else {
+                    String::new()
+                },
                 if s.artist.is_empty() {
                     String::new()
                 } else {
@@ -3367,6 +3528,31 @@ impl Core {
             self.layout();
             self.centre()
         }
+    }
+
+    /// The same number for the list. New ones are worked out beside the game, a few at a time, and are empty until then.
+    fn level(&mut self, i: usize, c: usize) -> String {
+        let st = self.st();
+        let (s, rate) = (&st.songs[i], st.settings.rate);
+        let l = &s.charts[c];
+        let ett = st.settings.etterna && l.keys == 4;
+        let k = format!("{ett} {rate:.2} {} {}", l.notes.len(), Store::key(s, c));
+        if self.hard.contains_key(&k) {
+            return self.hard(i, c).1;
+        }
+        if self.working.len() < 2 && !self.working.contains(&k) {
+            let (notes, keys, tx) = (l.notes.clone(), l.keys, self.news.0.clone());
+            self.working.insert(k.clone());
+            std::thread::spawn(move || {
+                let v = if ett {
+                    msd::msd(&notes, rate)[0] as f64
+                } else {
+                    rating::stars(&notes, keys, rate)
+                };
+                let _ = tx.send(News::Hard(k, v));
+            });
+        }
+        String::new()
     }
 
     /// The difficulty number of a chart: osu! stars, or Etterna's scale for 4K.
