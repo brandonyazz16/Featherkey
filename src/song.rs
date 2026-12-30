@@ -1349,6 +1349,8 @@ impl Core {
                 && e.note_at(x, y, &g).is_none())
             .then(|| (c as usize, e.snap_t(e.t(y, &g))))
         }
+        // a bit lighter than the lanes, so you see where they end
+        p.rect(0., 0., w, h, grey(13));
         // the chart
         let e = self.compose.as_ref().unwrap();
         let wide = g.lane_width * g.lanes as f32;

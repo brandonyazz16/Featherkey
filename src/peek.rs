@@ -106,8 +106,8 @@ impl Core {
             self.peek.seen = Some((id.clone(), Instant::now()))
         }
         let since = self.peek.seen.as_ref().unwrap().1;
+        let k = self.skin_keys();
         let st = self.st();
-        let k = st.songs[self.song].charts[st.settings.pick].keys;
         let skin = st.skins.iter().find(|s| s.id == id).cloned();
         if skin.is_none() && !id.is_empty() {
             return;

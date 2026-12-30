@@ -1,3 +1,7 @@
+## 1.0.30
+The skin editor can switch between 4K, 5K, 6K and 7K, whatever song you are on.
+At 100% dim, or without a picture, the background while playing is black instead of dark gray.
+
 ## 1.0.29
 Zooming in the chart editor makes everything bigger, not only the space between notes. That space has its own slider.
 

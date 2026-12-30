@@ -1292,6 +1292,18 @@ impl Core {
         }
     }
 
+    /// The key count the skin is shown for: the one picked in the editor, or else that of the chart.
+    fn skin_keys(&self) -> usize {
+        match (&self.target, &self.edit) {
+            (Some(t), _) => t.keys,
+            (_, Some(e)) => e.run.lanes.len(),
+            _ => {
+                let st = self.st();
+                st.songs[self.song].charts[st.settings.pick].keys
+            }
+        }
+    }
+
     fn dress(&mut self, p: &mut Pen) {
         if self.art == 0 {
             self.art = p.add_pictures(field::mine_art())
@@ -1323,12 +1335,8 @@ impl Core {
         if matches!(self.scene, Scene::Play | Scene::Pause) {
             return;
         }
+        let (k, game) = (self.skin_keys(), self.target.as_ref().map(|t| t.game));
         let st = self.st();
-        let chart = st.songs[self.song].charts[st.settings.pick].keys;
-        let (k, game) = match &self.target {
-            Some(t) => (t.keys, Some(t.game)),
-            None => (chart, None),
-        };
         if self
             .skin_for
             .as_ref()
@@ -1338,6 +1346,8 @@ impl Core {
         }
         let id = st.settings.skin.clone();
         let s = st.skins.iter().find(|s| s.id == id).cloned();
+        // Undo can't go back to what belongs to another key count
+        let other = self.skin_for.as_ref().map_or(false, |x| x.1 != k);
         self.skin_for = Some((id.clone(), k));
         self.skin_job += 1;
         for (o, n) in [self.ready.take(), self.coming.take()].into_iter().flatten() {
@@ -1353,7 +1363,7 @@ impl Core {
                 self.set().use_look(&crate::forge::look_key(&id, k, game), base);
                 let look = self.cfg().look.clone();
                 let speed = self.cfg().speed;
-                if let Some(e) = self.edit.as_mut().filter(|_| game.is_some()) {
+                if let Some(e) = self.edit.as_mut().filter(|_| game.is_some() || other) {
                     e.start_over(look.clone(), speed)
                 }
                 self.skin_wait = true;

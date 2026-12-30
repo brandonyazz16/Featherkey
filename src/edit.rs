@@ -406,6 +406,14 @@ impl Core {
         self.st().skins.iter().find(|s| s.id == *id).cloned()
     }
 
+    /// The buttons for the key counts. Gives the one that was clicked, unless it is on already.
+    pub(super) fn pick_keys(&mut self, p: &mut Pen, x: f32, y: f32, w: f32, keys: usize) -> Option<usize> {
+        self.ui
+            .pick(p, x, y, w, &["4K", "5K", "6K", "7K"], keys - 4)
+            .map(|i| i + 4)
+            .filter(|k| *k != keys)
+    }
+
     fn edit_box(&self, id: &str) -> Option<Box4> {
         let e = self.edit.as_ref().unwrap();
         let u = &self.cfg().look;
@@ -923,6 +931,12 @@ impl Core {
         if self.target.is_some() {
             y = self.target_panel(p, x, y, w)
         } else {
+            let keys = self.skin_keys();
+            if let Some(k) = self.pick_keys(p, x, y, w, keys) {
+                self.keep_edit();
+                self.edit_run(k)
+            }
+            y += 50.;
             y = self.skin_picker(p, x, y, w, (px, px + pw))
         }
         let judges = set.show_judges;

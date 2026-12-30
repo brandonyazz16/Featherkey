@@ -264,11 +264,8 @@ impl Core {
             }
         }
         y += 48.;
-        let counts: &[&str] = &["4K", "5K", "6K", "7K"];
-        if let Some(i) = self.ui.pick(p, x, y, w, counts, keys - 4) {
-            if i + 4 != keys {
-                self.aim(game, i + 4)
-            }
+        if let Some(k) = self.pick_keys(p, x, y, w, keys) {
+            self.aim(game, k)
         }
         y += 56.;
         y
@@ -300,13 +297,18 @@ impl Core {
     /// From Customize to the same skin in another game.
     pub(super) fn export_from_here(&mut self) {
         self.keep_edit();
+        let keys = self.skin_keys();
         if let Some(e) = self.edit.take() {
             self.old_thumbs.extend(e.first)
         }
         let id = self.cfg().skin.clone();
         self.export_to(id, self.last_game);
         if let Some(t) = &mut self.target {
-            t.back = true
+            t.back = true;
+            let game = t.game;
+            if t.keys != keys {
+                self.aim(game, keys)
+            }
         }
     }
 
