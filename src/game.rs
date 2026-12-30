@@ -303,6 +303,12 @@ pub struct Run {
     pub windows: Windows,
     pub mods: Mods,
     pub auto: bool,
+    /// An old run played back.
+    pub replay: bool,
+    /// What the player did, for the replay.
+    pub keys: Vec<crate::replay::Key>,
+    /// What Random mixed the lanes with.
+    pub seed: u64,
     /// For previews: autoplay hits like a person, going through every judgment. This is how many seconds each one lasts.
     pub show: Option<f64>,
     /// Where in the wave of judgments a preview is, so it goes on where it was when the notes start over.
@@ -446,6 +452,9 @@ impl Run {
             windows: Windows::new(judge),
             mods,
             auto,
+            replay: false,
+            keys: vec![],
+            seed,
             show: None,
             show_from: 0.,
             timed_releases: rel,

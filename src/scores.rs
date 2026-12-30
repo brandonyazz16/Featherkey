@@ -1,7 +1,7 @@
 //! Your runs in the menu: the latest, the best, or a bar for every one there is. Clicking a bar shows its end screen
 //! again.
 use super::*;
-use crate::{history::Line, player::SKILLS};
+use crate::history::Line;
 
 /// How high a bar is, with the space under it.
 const ROW: f32 = 52.;
@@ -170,8 +170,15 @@ impl Core {
         );
         // no room for everything here, so the whole run is one click away
         let small = h - 50. < SHEET || w < 440.;
-        let room = w - 330. - if small { 100. } else { 0. };
-        p.text_in(&head, x + 330., y + 20., room.max(40.), 15.5, false, soft);
+        let again = Replay::can(&r);
+        let room = w - 330. - if small { 100. } else { 0. } - if again { 100. } else { 0. };
+        if room > 70. {
+            p.text_in(&head, x + 330., y + 20., room, 15.5, false, soft)
+        }
+        let side = x + w - if small { 190. } else { 90. };
+        if again && self.ui.button(p, side, y, 90., 40., "Replay", false) {
+            return self.watch(r);
+        }
         let (yy, hh) = (y + 50., (h - 50.).min(560.));
         if hh < 50. {
             return;

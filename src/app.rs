@@ -6,7 +6,10 @@ use crate::{
     game::*,
     gfx::*,
     input::{self, Input},
-    msd, rating,
+    msd,
+    player::SKILLS,
+    rating,
+    replay::{Act, Replay},
     skin::{self, Kind, Ready},
     store::*,
     ui::*,
@@ -102,6 +105,7 @@ enum News {
     Update(crate::update::Found),
     Worth(f64, Option<f32>),
     Hard(String, f64),
+    Skills(String, [f32; 8]),
     /// The answer to "Check for updates".
     Checked(Result<Option<crate::update::Found>, String>),
     Updated(Result<PathBuf, String>),
@@ -244,6 +248,10 @@ struct Core {
     /// The next skin, while its pictures go to the graphics card.
     coming: Option<(Box<Ready>, u32)>,
     play_next: Option<bool>,
+    /// The run being watched, until you are back in the menu.
+    replay: Option<Replay>,
+    /// The Etterna skills of 4K charts, under the same names as their difficulty.
+    skills: HashMap<String, Option<[f32; 8]>>,
     freeze: Option<f64>,
     edit: Option<Box<edit::Edit>>,
     thumbs: Vec<(u64, String, Option<(skin::Image, [f32; 6])>)>,
@@ -454,6 +462,8 @@ impl Core {
             ready: None,
             coming: None,
             play_next: None,
+            replay: None,
+            skills: HashMap::new(),
             freeze: None,
             edit: None,
             thumbs: vec![],
@@ -579,6 +589,7 @@ impl Core {
     // ---- loading songs
     fn fetch(&mut self) {
         self.start_next = None;
+        self.replay = None;
         self.audio.stop();
         if self.paused_at.is_some() {
             self.paused_at = Some(-1.)
@@ -625,7 +636,7 @@ impl Core {
         if self.pcm.is_none() {
             return;
         }
-        let (t, r) = (at.unwrap_or(self.good_part()), self.cfg().rate);
+        let (t, r) = (at.unwrap_or(self.good_part()), self.speed());
         if self.paused_at.is_some() {
             self.paused_at = Some(t);
             self.mini = None;
@@ -650,8 +661,13 @@ impl Core {
     }
 
     /// The song to play and how fast: the plain copy sped up, or the stretched copy as it is.
+    /// How fast the song goes: your speed, or the one of the run you are watching.
+    fn speed(&self) -> f64 {
+        self.replay.as_ref().map_or(self.cfg().rate, |x| x.of.rate)
+    }
+
     fn sound_now(&self) -> Option<(Arc<Pcm>, f64)> {
-        let r = self.cfg().rate;
+        let r = self.speed();
         if self.cfg().keep_pitch && r != 1. {
             if let Some((j, q, p)) = &self.fast {
                 if *j == self.load && *q == r {
@@ -664,7 +680,7 @@ impl Core {
 
     /// Whether the copy at normal pitch is ready. If not, starts making it.
     fn pitched(&mut self) -> bool {
-        let r = self.cfg().rate;
+        let r = self.speed();
         if !self.cfg().keep_pitch || r == 1. || self.fast.as_ref().map_or(false, |f| f.0 == self.load && f.1 == r) {
             return true;
         }
@@ -688,7 +704,7 @@ impl Core {
     /// K: stops the music everywhere outside of playing, until K again. It goes on from the same place, or from the
     /// one you dragged to.
     fn hush(&mut self) {
-        let rate = self.cfg().rate;
+        let rate = self.speed();
         if let Some(t) = self.paused_at.take() {
             self.toast = None;
             let at = (t >= 0.).then_some(t);
@@ -728,7 +744,7 @@ impl Core {
             return self.paused_at.filter(|t| *t >= 0.);
         }
         if matches!(self.scene, Scene::Menu | Scene::Edit) {
-            self.audio.at(Instant::now(), self.cfg().rate)
+            self.audio.at(Instant::now(), self.speed())
         } else {
             None
         }
@@ -1291,7 +1307,7 @@ impl Core {
             }
             self.skin_wait = false;
             if let Some(a) = self.play_next.take() {
-                self.begin(a)
+                self.launch(a)
             }
         }
         if matches!(self.scene, Scene::Play | Scene::Pause) {
@@ -1355,6 +1371,23 @@ impl Core {
     }
 
     fn begin(&mut self, auto: bool) {
+        self.replay = None;
+        self.launch(auto)
+    }
+
+    /// Shows a run of the chart you are on again, the way it was played.
+    fn watch(&mut self, run: Record) {
+        self.replay = Some(Replay::new(run));
+        self.launch(false)
+    }
+
+    /// Starts the chart, or the replay when there is one.
+    fn launch(&mut self, auto: bool) {
+        if self.pcm.is_none() {
+            // the song still loads
+            self.start_next = Some(auto);
+            return;
+        }
         if self.skin_wait || !self.pitched() {
             self.play_next = Some(auto);
             return;
@@ -1373,7 +1406,12 @@ impl Core {
             self.message = "This chart is empty.".into();
             return;
         }
-        let extra = if st.settings.mods.sv || st.settings.mods.mines {
+        let set = &st.settings;
+        let (rate, judge, releases, mods, seed) = match &self.replay {
+            Some(Replay { of, .. }) => (of.rate, of.judge, of.timed_releases, of.mods, of.seed),
+            None => (set.rate, set.judge, set.timed_releases, set.mods, self.seed),
+        };
+        let extra = if mods.sv || mods.mines {
             st.extras(s, c)
         } else {
             Extras {
@@ -1381,20 +1419,13 @@ impl Core {
                 ..Default::default()
             }
         };
-        let mut run = Run::new(
-            s,
-            c,
-            auto,
-            st.settings.rate,
-            st.settings.judge,
-            st.settings.timed_releases,
-            st.settings.mods,
-            self.seed,
-            &extra,
-        );
+        let mut run = Run::new(s, c, auto, rate, judge, releases, mods, seed, &extra);
         run.osu_on = st.settings.osu_acc;
+        run.replay = self.replay.is_some();
         self.codes = st.settings.keys[&c.keys].iter().map(|k| input::code_of(k)).collect();
-        let rate = run.rate;
+        if let Some(x) = &mut self.replay {
+            x.rewind(&run)
+        }
         self.run = Some(run);
         let (p, sp) = p0.unwrap_or((p, rate));
         self.audio.play(p, -2. * rate / (rate / sp), sp, 0., 0.);
@@ -1427,7 +1458,12 @@ impl Core {
         }
         if let Some(r) = &mut self.run {
             self.paused = r.now;
-            r.down.fill(false)
+            if !r.replay && !r.auto {
+                r.play(Act::Pause, self.paused)
+            }
+            if !r.replay {
+                r.down.fill(false)
+            }
         }
         self.audio.stop();
         self.scene = Scene::Pause
@@ -1461,7 +1497,7 @@ impl Core {
         let Some(r) = &mut self.run else { return };
         for l in &mut r.lanes {
             for n in l {
-                if n.state == State::Holding {
+                if n.state == State::Holding && !r.replay {
                     n.life = 6.8
                 }
             }
@@ -1482,7 +1518,7 @@ impl Core {
             self.music_at()
         } else {
             self.audio
-                .at(Instant::now(), self.cfg().rate)
+                .at(Instant::now(), self.speed())
                 .filter(|_| self.audio.playing())
         };
         let at = match from {
@@ -1496,6 +1532,10 @@ impl Core {
         if !on {
             self.audio.stop()
         }
+        // a replay can have another speed than the menu
+        let on = on && self.speed() == self.cfg().rate;
+        self.replay = None;
+        self.start_next = None;
         self.run = None;
         self.result = None;
         self.scores.open = None;
@@ -1509,16 +1549,22 @@ impl Core {
 
     fn finish(&mut self) {
         if self.paused_at.is_some() {
-            self.paused_at = Some(self.audio.at(Instant::now(), self.cfg().rate).unwrap_or(-1.));
+            self.paused_at = Some(self.audio.at(Instant::now(), self.speed()).unwrap_or(-1.));
             self.audio.stop()
         }
         if self.testing {
             return self.test_end();
         }
-        if self.run.as_ref().map_or(true, |r| r.failed.is_some()) {
+        if self.run.as_ref().map_or(true, |r| r.failed.is_some() && !r.replay) {
             self.audio.stop()
         }
         let Some(r) = self.run.take() else { return };
+        if let Some(x) = &self.replay {
+            // back to how the run really went
+            self.result = Some((x.of.clone(), false, false));
+            self.scene = Scene::Done;
+            return;
+        }
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -1541,7 +1587,11 @@ impl Core {
         if let Some(t) = self.freeze {
             let r = self.run.as_mut().unwrap();
             while r.now < t {
-                r.update((r.now + 1. / 120.).min(t))
+                let to = (r.now + 1. / 120.).min(t);
+                match &mut self.replay {
+                    Some(x) => x.go(r, to),
+                    None => r.update(to),
+                }
             }
             return;
         }
@@ -1553,7 +1603,7 @@ impl Core {
             if let Some(c) = self.codes.iter().position(|x| *x == k.code) {
                 let w = now.saturating_duration_since(k.at).as_secs_f64();
                 let r = self.run.as_mut().unwrap();
-                if r.auto {
+                if r.auto || r.replay {
                     continue;
                 }
                 if k.down {
@@ -1562,15 +1612,18 @@ impl Core {
                         self.meter.key_n += 1;
                         self.meter.key_worst = self.meter.key_worst.max(w)
                     }
-                    r.press(c, t)
+                    r.play(Act::Press(c as u8), t)
                 } else {
-                    r.release(c, t)
+                    r.play(Act::Release(c as u8), t)
                 }
             }
         }
         if let Some(t) = self.song_time(now) {
             let r = self.run.as_mut().unwrap();
-            r.update(t);
+            match &mut self.replay {
+                Some(x) => x.go(r, t),
+                None => r.update(t),
+            }
             let noise = std::mem::take(&mut r.noise);
             if noise > 0 {
                 if let Some((s, _)) = &self.ready {
@@ -1584,7 +1637,11 @@ impl Core {
                 }
             }
             let r = self.run.as_mut().unwrap();
-            if r.failed.is_some() || t > r.end + 1.2 * r.rate {
+            let over = match &self.replay {
+                Some(x) => x.over(r, t),
+                None => r.failed.is_some() || t > r.end + 1.2 * r.rate,
+            };
+            if over {
                 self.finish()
             }
         }
@@ -1721,7 +1778,7 @@ impl Core {
                 "Escape" | "Enter" if !again => self.resume(),
                 "Backquote" => {
                     let a = self.run.as_ref().map_or(false, |r| r.auto);
-                    self.begin(a)
+                    self.launch(a)
                 }
                 _ => {}
             },
@@ -1969,6 +2026,7 @@ impl Core {
         self.fast_job = None;
         self.fast_from = None;
         self.play_next = None;
+        self.replay = None;
         self.scrub = None;
         self.popup = Popup::None;
         self.busy = "Reading your files".into();
@@ -2160,8 +2218,8 @@ impl Core {
                             continue;
                         }
                         if let Some(a) = self.start_next.take() {
-                            if self.scene == Scene::Menu {
-                                self.begin(a);
+                            if matches!(self.scene, Scene::Menu | Scene::Done) {
+                                self.launch(a);
                                 continue;
                             }
                         }
@@ -2187,7 +2245,7 @@ impl Core {
                         self.fast_job = None;
                         self.fast = Some((j, r, Arc::new(p)));
                         if let Some(a) = self.play_next.take() {
-                            self.begin(a)
+                            self.launch(a)
                         } else if let Some(t) = self.fast_from.take() {
                             let t = self.music_at().filter(|_| self.audio.playing()).unwrap_or(t);
                             self.music(Some(t))
@@ -2230,6 +2288,9 @@ impl Core {
                         self.popup = Popup::Update
                     }
                 }
+                News::Skills(k, v) => {
+                    self.skills.insert(k, Some(v));
+                }
                 News::Hard(k, v) => {
                     self.working.remove(&k);
                     self.hard.insert(k, v);
@@ -2258,6 +2319,7 @@ impl Core {
                 News::Backup(s, r) => {
                     self.games.clear();
                     self.hard.clear();
+                    self.skills.clear();
                     let was = self.song_id.take();
                     self.store = Some(*s);
                     self.busy.clear();
@@ -2452,7 +2514,7 @@ impl Core {
             if self.ui.button(p, x, y + 50., 320., 52., "Keep playing", true) {
                 self.resume()
             } else if self.ui.button(p, x, y + 112., 320., 48., "Restart", false) {
-                self.begin(auto)
+                self.launch(auto)
             } else if self.ui.button(p, x, y + 170., 320., 48., "Back to menu", false) {
                 self.menu()
             }
@@ -2589,17 +2651,21 @@ impl Core {
         let fix = old.is_none() && !auto && r.hits.len() >= 20 && r.mean.abs() >= 0.003;
         let menu_w = 90.;
         let fix_w = if fix { 150. } else { 0. };
+        let again = now.playable && !auto && Replay::can(&r);
+        let mut right = menu_w + 10.;
+        if fix {
+            right += fix_w + 10.
+        }
+        if again {
+            right += 110.;
+            if self.ui.button(p, x + bw - right + 10., y, 100., 50., "Replay", false) {
+                self.scores.open = old;
+                return self.watch(r);
+            }
+        }
         if !now.playable {
             p.text("This song is gone.", x, y + 25., 16., false, SOFT, Align::Left)
-        } else if self.ui.button(
-            p,
-            x,
-            y,
-            bw - menu_w - 10. - if fix { fix_w + 10. } else { 0. },
-            50.,
-            "Play again",
-            true,
-        ) {
+        } else if self.ui.button(p, x, y, bw - right, 50., "Play again", true) {
             return self.begin(auto);
         }
         if fix
@@ -3132,6 +3198,7 @@ impl Core {
         let st = self.st();
         let s = st.songs[self.song].clone();
         let c = &s.charts[set.pick];
+        let keys = c.keys;
         let bottom = y0 + h0 - 24.;
         let mut y = y0 + 28.;
         p.clip(x0, y0, w0, h0);
@@ -3404,7 +3471,20 @@ impl Core {
         let (dy, dh) = (y, ty - 34. - y);
         if dh > 120. {
             if !self.preview {
-                self.runs(p, x, dy, w, dh, dt)
+                // what a 4K chart is hard at goes under the run, when there is room for both
+                let big = dh >= 50. + SHEET + 70.;
+                let four = keys == 4 && (big || dh >= 160. && self.scores.tab != scores::Tab::All);
+                let rh = match (four, big) {
+                    (true, true) => (dh - 70.).min(610.),
+                    (true, false) => 50. + 74.,
+                    _ => dh,
+                };
+                self.runs(p, x, dy, w, rh, dt);
+                if four && self.scene == Scene::Menu {
+                    let gap = if big { 10. } else { 6. };
+                    let skills = self.chart_skills(self.song, set.pick).unwrap_or_default();
+                    skill_row(p, &skills, self.glass, (x, dy + rh + gap, w, (dh - rh - gap).min(84.)))
+                }
             }
             if self.preview {
                 self.draw_preview(p, x, dy, w, dh)
@@ -3669,6 +3749,25 @@ impl Core {
         } else {
             ("stars", format!("{v:.2}"))
         }
+    }
+
+    /// What a 4K chart is hard at, in Etterna's numbers. Worked out beside the game the first time.
+    fn chart_skills(&mut self, i: usize, c: usize) -> Option<[f32; 8]> {
+        let st = self.st();
+        let (chart, rate) = (&st.songs[i].charts[c], st.settings.rate);
+        if chart.keys != 4 {
+            return None;
+        }
+        let k = self.hard_key(i, c);
+        if let Some(known) = self.skills.get(&k) {
+            return *known;
+        }
+        let (notes, tx) = (chart.notes.clone(), self.news.0.clone());
+        self.skills.insert(k.clone(), None);
+        std::thread::spawn(move || {
+            let _ = tx.send(News::Skills(k, msd::msd(&notes, rate)));
+        });
+        None
     }
 
     fn mod_rows(&mut self, p: &mut Pen, x: f32, y: f32, w: f32) -> f32 {
@@ -4790,6 +4889,38 @@ fn mark(v: f64, osu: bool) -> &'static str {
 
 /// The least height a whole run fits in.
 const SHEET: f32 = 236.;
+
+/// The Etterna skills of a chart, one box for each, or all in one when they would be too small. The highest is white.
+fn skill_row(p: &mut Pen, skills: &[f32; 8], glass: f32, (x, y, w, h): (f32, f32, f32, f32)) {
+    let (back, soft) = (alpha(PANEL, glass), if glass < 1. { grey(200) } else { SOFT });
+    let most = skills[1..].iter().fold(0f32, |a, v| a.max(*v));
+    let apart = w >= 800.;
+    let (gap, pad) = if apart { (10., 16.) } else { (0., 10.) };
+    let wide = (w - gap * 6.) / 7.;
+    if !apart {
+        p.round(x, y, w, h, 8., back)
+    }
+    for (i, (name, &value)) in SKILLS.iter().zip(skills).skip(1).enumerate() {
+        let left = x + i as f32 * (wide + gap);
+        if apart {
+            p.round(left, y, wide, h, 8., back)
+        }
+        let top = value > 0. && value == most;
+        let size = if apart { 14. } else { 12. };
+        p.text_in(name, left + pad, y + h * 0.3, wide - pad, size, false, soft);
+        let text = if value > 0. { format!("{value:.2}") } else { "-".into() };
+        let color = if top { WHITE } else { grey(176) };
+        p.text(
+            &text,
+            left + pad,
+            y + h * 0.67,
+            (h * 0.34).min(27.),
+            true,
+            color,
+            Align::Left,
+        )
+    }
+}
 
 /// A run: the grade, its score and the speed, how often you got what, and beside it the graph. When there is little room,
 /// only the first three, in a row.

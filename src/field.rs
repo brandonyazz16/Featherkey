@@ -339,6 +339,9 @@ pub fn draw(p: &mut Pen, f: &Frame, w: f32, h: f32) {
     if r.auto {
         tag.push("Autoplay".into())
     }
+    if r.replay {
+        tag.push("Replay".into())
+    }
     if r.rate != 1. {
         tag.push(format!("{:.2}x", r.rate))
     }

@@ -703,6 +703,9 @@ pub struct Record {
     pub tails: Vec<(f64, Option<f64>)>,
     pub mods: Mods,
     pub failed: Option<f64>,
+    /// What you did, for the replay. Runs from before 1.0.27 have none.
+    pub keys: Vec<crate::replay::Key>,
+    pub seed: u64,
 }
 
 fn pack(l: &[(f64, Option<f64>)]) -> String {
@@ -778,6 +781,8 @@ impl Record {
             tails: r.tails.clone(),
             mods: r.mods,
             failed: r.failed,
+            keys: r.keys.clone(),
+            seed: r.seed,
         }
     }
 
@@ -812,6 +817,12 @@ impl Record {
         if let Some(f) = self.failed {
             v["failed"] = f.into()
         }
+        if !self.keys.is_empty() {
+            v["keys"] = base64::engine::general_purpose::STANDARD
+                .encode(crate::replay::pack(&self.keys))
+                .into();
+            v["seed"] = self.seed.into()
+        }
         v
     }
 
@@ -838,6 +849,11 @@ impl Record {
             tails: unpack(&v["tails"]),
             mods: s.mods,
             failed: v["failed"].as_f64(),
+            keys: v["keys"]
+                .as_str()
+                .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+                .map_or(vec![], |b| crate::replay::unpack(&b)),
+            seed: v["seed"].as_u64().unwrap_or(0),
             ..Default::default()
         };
         for i in 0..6 {

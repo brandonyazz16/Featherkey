@@ -29,6 +29,7 @@ pub mod msd;
 
 pub mod player;
 pub mod rating;
+pub mod replay;
 
 pub mod sets;
 pub mod skin;

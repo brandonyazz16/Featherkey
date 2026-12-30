@@ -1,3 +1,7 @@
+## 1.0.27
+Replay: watch any of your runs again, from its end screen or the menu. Runs from before this version are put together from their hits, so they aren't exact.
+The menu shows what a 4K chart is hard at: stream, jumpstream, handstream, stamina, jackspeed, chordjack and technical, like Etterna.
+
 ## 1.0.26
 The charts of a song go from easy to hard.
 Exporting a beatmap with several songs exports all of them in one file, each with its own music and picture.

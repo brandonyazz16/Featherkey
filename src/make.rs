@@ -948,6 +948,7 @@ impl Core {
         if self.pcm.is_some() {
             self.begin(auto)
         } else {
+            self.replay = None;
             self.start_next = Some(auto)
         }
     }
