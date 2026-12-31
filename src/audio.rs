@@ -150,7 +150,65 @@ pub fn stretch(s: &Pcm, rate: f64) -> Pcm {
     Pcm { rate: s.rate, data: o }
 }
 
+const MIX: &[u8] = b"FKMIX1";
+
+/// Sound files that play at the same time, kept as they are in one file: how long each is, then the sound itself.
+pub fn together(l: &[Vec<u8>]) -> Vec<u8> {
+    let mut o = MIX.to_vec();
+    for b in l {
+        o.extend((b.len() as u64).to_le_bytes());
+        o.extend(b)
+    }
+    o
+}
+
+pub fn is_mix(b: &[u8]) -> bool {
+    b.starts_with(MIX)
+}
+
+fn decode_mix(b: &[u8]) -> Result<Pcm, String> {
+    let mut parts = vec![];
+    let mut rest = &b[MIX.len()..];
+    while let Some((n, r)) = rest.split_first_chunk::<8>() {
+        let n = (u64::from_le_bytes(*n) as usize).min(r.len());
+        parts.push(r[..n].to_vec());
+        rest = &r[n..]
+    }
+    let done: Vec<Result<Pcm, String>> = std::thread::scope(|s| {
+        let l: Vec<_> = parts.into_iter().map(|p| s.spawn(move || decode(p))).collect();
+        l.into_iter()
+            .map(|t| t.join().unwrap_or(Err("No sound in that file".into())))
+            .collect()
+    });
+    let mut done = done.into_iter();
+    // the first is the song, and nothing works without it
+    let mut o = done.next().ok_or("No sound in that file")??;
+    for p in done.flatten() {
+        let step = p.rate / o.rate;
+        let n = (p.data.len() as f64 / step) as usize;
+        if o.data.len() < n {
+            o.data.resize(n, [0.; 2])
+        }
+        for (i, x) in o.data[..n].iter_mut().enumerate() {
+            let at = i as f64 * step;
+            let k = at as usize;
+            let f = (at - k as f64) as f32;
+            let (a, b) = (p.data[k], *p.data.get(k + 1).unwrap_or(&p.data[k]));
+            x[0] += a[0] + (b[0] - a[0]) * f;
+            x[1] += a[1] + (b[1] - a[1]) * f
+        }
+    }
+    let top = o.data.iter().fold(0f32, |m, x| m.max(x[0].abs()).max(x[1].abs()));
+    if top > 1. {
+        o.data.iter_mut().for_each(|x| *x = [x[0] / top, x[1] / top])
+    }
+    Ok(o)
+}
+
 pub fn decode(bytes: Vec<u8>) -> Result<Pcm, String> {
+    if is_mix(&bytes) {
+        return decode_mix(&bytes);
+    }
     if bytes.starts_with(b"OggS") && bytes.get(28..36) == Some(b"OpusHead") {
         return decode_opus(&bytes);
     }

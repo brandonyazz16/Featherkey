@@ -308,7 +308,10 @@ fn with_art(k: Kind, t: String, back: &str, card: &str) -> String {
 
 /// What kind of sound file it is, by its first bytes.
 fn sound_ext(b: &[u8]) -> &'static str {
-    if b.starts_with(b"OggS") {
+    if crate::audio::is_mix(b) {
+        // no other game knows these
+        "mix"
+    } else if b.starts_with(b"OggS") {
         if b.get(28..36) == Some(b"OpusHead") {
             "opus"
         } else {

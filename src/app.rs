@@ -2397,7 +2397,7 @@ impl Core {
                     .add_filter(
                         "Songs, skins and backups",
                         &[
-                            "osz", "qp", "osk", "qs", "zip", "smzip", "7z", "osu", "qua", "sm", "ssc",
+                            "osz", "qp", "osk", "qs", "zip", "smzip", "fnfc", "7z", "osu", "qua", "sm", "ssc",
                         ],
                     )
                     .pick_files()

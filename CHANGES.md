@@ -1,3 +1,6 @@
+## 1.0.34
+Songs from Friday Night Funkin' mods can be added: Codename, Psych, Kade and the base game.
+
 ## 1.0.33
 The menu no longer hitches the first time you go to a song, and does much less work every frame.
 Songs load several at once, with a loading screen while they do.
