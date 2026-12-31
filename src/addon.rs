@@ -34,6 +34,11 @@ pub fn is_there() -> bool {
     place().map_or(false, |p| p.is_file())
 }
 
+/// Takes it away again. Songs that came through it are the game's own by now.
+pub fn remove() -> std::io::Result<()> {
+    place().map_or(Ok(()), fs::remove_file)
+}
+
 /// Whether these files are one of those mods.
 pub fn is_mod(names: &[String]) -> bool {
     if names.iter().any(|n| ext(n) == "fnfc") {

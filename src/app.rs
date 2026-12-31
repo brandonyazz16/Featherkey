@@ -4800,6 +4800,20 @@ impl Core {
                             self.save()
                         }
                         yy += 60. + dn(60.);
+                        if crate::addon::is_there() {
+                            if self.ui.button(p, ix, yy + 2., cw, 42., "Remove the FNF add-on", false) {
+                                let said = match crate::addon::remove() {
+                                    Ok(_) => {
+                                        self.set().singers = false;
+                                        self.save();
+                                        "Removed. Your FNF songs are still here.".into()
+                                    }
+                                    Err(e) => format!("Could not remove it: {e}"),
+                                };
+                                self.toast = Some((said, Instant::now()))
+                            }
+                            yy += 60.
+                        }
                         if u.skinned {
                             if self.ui.toggle(
                                 p,
