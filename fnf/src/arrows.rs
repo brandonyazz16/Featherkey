@@ -1,7 +1,10 @@
-//! The arrows of Friday Night Funkin' mods as a skin. All of its engines name them the same way on their sheets.
+//! The arrows, as a skin. All of its engines name them the same way on their sheets.
 use crate::{
     cast::{cuts, Cut},
-    fnf::{mod_of, plain, pretty},
+    songs::{mod_of, pretty},
+};
+use featherkey::{
+    cast::plain,
     import::{ext, stem, text, Item},
 };
 use std::io::Cursor;

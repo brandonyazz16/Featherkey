@@ -1,7 +1,7 @@
 #![recursion_limit = "512"]
+pub mod addon;
 pub mod app;
 
-pub mod arrows;
 pub mod art;
 
 pub mod audio;
@@ -15,7 +15,6 @@ pub mod export;
 pub mod field;
 
 pub mod flat;
-pub mod fnf;
 pub mod forge;
 
 pub mod game;

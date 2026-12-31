@@ -1,8 +1,9 @@
 //! Reads songs and skins from osu!, Quaver, Etterna and StepMania, straight from their files, folders or packs.
-//! Songs of Friday Night Funkin' mods go through `fnf` first.
+//! Friday Night Funkin' mods go through their own add-on first, see `addon`.
 use crate::{
+    addon,
     chart::{Chart, Note, Song, Tempo},
-    fnf, skin,
+    skin,
     store::Store,
 };
 use regex_lite::Regex;
@@ -28,21 +29,21 @@ enum Src {
 }
 
 impl Item {
-    pub(crate) fn new(path: String, b: Vec<u8>) -> Item {
+    pub fn new(path: String, b: Vec<u8>) -> Item {
         Item {
             path,
             data: Src::Mem(b),
         }
     }
 
-    pub(crate) fn mix(path: String, l: Vec<Arc<Item>>) -> Item {
+    pub fn mix(path: String, l: Vec<Arc<Item>>) -> Item {
         Item {
             path,
             data: Src::Mix(l),
         }
     }
 
-    pub(crate) fn bytes(&self) -> std::io::Result<Vec<u8>> {
+    pub fn bytes(&self) -> std::io::Result<Vec<u8>> {
         match &self.data {
             Src::Mem(b) => Ok(b.clone()),
             Src::Disk(p) => fs::read(p),
@@ -54,7 +55,24 @@ impl Item {
         }
     }
 
-    pub(crate) fn size(&self) -> u64 {
+    /// A file somewhere else, under another name.
+    pub fn at(path: String, file: PathBuf) -> Item {
+        Item {
+            path,
+            data: Src::Disk(file),
+        }
+    }
+
+    /// Where it is, if it is just a file.
+    pub fn file(&self) -> Option<&Path> {
+        match &self.data {
+            Src::Disk(p) => Some(p),
+            Src::Mix(l) if l.len() == 1 => l[0].file(),
+            _ => None,
+        }
+    }
+
+    pub fn size(&self) -> u64 {
         match &self.data {
             Src::Mem(b) => b.len() as u64,
             Src::Disk(p) => fs::metadata(p).map_or(0, |m| m.len()),
@@ -144,7 +162,7 @@ fn tidy(name: &str, k: usize) -> String {
     }
 }
 
-pub(crate) fn text(b: &[u8]) -> String {
+pub fn text(b: &[u8]) -> String {
     let b = b.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(b);
     match std::str::from_utf8(b) {
         Ok(s) => s.into(),
@@ -858,7 +876,7 @@ fn is_pic(p: &str) -> bool {
     matches!(ext(p).as_str(), "png" | "jpg" | "jpeg" | "bmp")
 }
 
-pub(crate) fn ext(p: &str) -> String {
+pub fn ext(p: &str) -> String {
     p.rsplit('/')
         .next()
         .unwrap()
@@ -866,26 +884,26 @@ pub(crate) fn ext(p: &str) -> String {
         .map_or(String::new(), |x| x.1.to_lowercase())
 }
 
-pub(crate) fn is_song(p: &str) -> bool {
+pub fn is_song(p: &str) -> bool {
     matches!(ext(p).as_str(), "osu" | "qua" | "sm" | "ssc")
 }
 
-pub(crate) fn is_sound(p: &str) -> bool {
+pub fn is_sound(p: &str) -> bool {
     matches!(ext(p).as_str(), "mp3" | "ogg" | "oga" | "opus" | "wav" | "flac" | "m4a")
 }
 
-fn is_pack(p: &str) -> bool {
+pub fn is_pack(p: &str) -> bool {
     matches!(
         ext(p).as_str(),
         "osz" | "qp" | "zip" | "7z" | "osk" | "qs" | "smzip" | "fnfc"
     )
 }
 
-pub(crate) fn dir_of(p: &str) -> &str {
+pub fn dir_of(p: &str) -> &str {
     p.rfind('/').map_or("", |i| &p[..=i])
 }
 
-pub(crate) fn stem(p: &str) -> String {
+pub fn stem(p: &str) -> String {
     let n = p.rsplit('/').next().unwrap();
     n.rsplit_once('.').map_or(n, |x| x.0).into()
 }
@@ -898,53 +916,41 @@ fn junk(p: &str) -> bool {
     p.split('/').any(|x| x == "__MACOSX" || x.starts_with("._"))
 }
 
-/// Opens a .zip or .7z. Videos and other extras are left out when it holds songs, since nothing here uses them.
-fn unpack(b: Vec<u8>) -> Result<Vec<Item>, String> {
-    let mut o = vec![];
-    /// What is in there, which decides what is worth unpacking.
-    #[derive(Clone, Copy, PartialEq)]
-    enum Holds {
-        Songs,
-        Fnf,
-        Other,
+/// The song without the voices, in a mod of Friday Night Funkin'.
+pub fn is_inst(p: &str) -> bool {
+    let s = stem(p).to_lowercase();
+    is_sound(p) && (s == "inst" || s.starts_with("inst-"))
+}
+
+/// What is worth unpacking, by its name. Nothing here uses the videos and other extras that come with songs.
+fn worth(l: &[String]) -> Vec<bool> {
+    let songs = l.iter().any(|x| is_song(x) || matches!(ext(x).as_str(), "osz" | "qp"));
+    l.iter()
+        .map(|p| !songs || is_song(p) || is_sound(p) || is_pack(p) || is_pic(p))
+        .collect()
+}
+
+/// The names in a .zip or .7z, without unpacking it.
+fn names_in(p: &Path) -> Vec<String> {
+    let Ok(f) = fs::File::open(p) else { return vec![] };
+    if let Ok(z) = zip::ZipArchive::new(std::io::BufReader::new(f)) {
+        return z.file_names().map(tidy_path).collect();
     }
-    let want = |p: &str, holds: Holds, all: &HashSet<String>| {
-        let small = || p.rsplit('/').next().unwrap().to_lowercase();
-        !p.ends_with('/')
-            && !junk(p)
-            && match holds {
-                Holds::Songs => is_song(p) || is_sound(p) || is_pack(p) || is_pic(p),
-                // those mods are mostly pictures and videos
-                Holds::Fnf => match ext(p).as_str() {
-                    "json" | "fnfc" => true,
-                    // a sheet of pictures always has a list next to it
-                    "png" => {
-                        crate::cast::is_part(p) && all.contains(&format!("{}xml", &p[..p.len() - 3]).to_lowercase())
-                    }
-                    "xml" => crate::cast::is_part(p),
-                    _ => is_sound(p) && (fnf::is_inst(p) || small().starts_with("voices")),
-                },
-                Holds::Other => true,
-            }
-    };
-    let holds = |l: &[String]| {
-        if l.iter().any(|x| is_song(x) || matches!(ext(x).as_str(), "osz" | "qp")) {
-            Holds::Songs
-        } else if l.iter().any(|x| ext(x) == "fnfc" || fnf::is_inst(x)) {
-            Holds::Fnf
-        } else {
-            Holds::Other
-        }
-    };
+    sevenz_rust2::Archive::open(p).map_or(vec![], |a| a.files.iter().map(|f| tidy_path(f.name())).collect())
+}
+
+/// Opens a .zip or .7z. `worth` gets all the names, and says which ones to unpack.
+pub fn unpack(b: Vec<u8>, worth: fn(&[String]) -> Vec<bool>) -> Result<Vec<Item>, String> {
+    let mut o = vec![];
+    let good = |n: &str| !n.is_empty() && !n.ends_with('/') && !junk(n);
     if b.starts_with(b"PK") {
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(b)).map_err(|e| e.to_string())?;
         let names: Vec<String> = (0..z.len())
             .map(|i| z.by_index_raw(i).map_or(String::new(), |f| tidy_path(f.name())))
             .collect();
-        let s = holds(&names);
-        let all: HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
+        let want = worth(&names);
         for (i, n) in names.into_iter().enumerate() {
-            if n.is_empty() || !want(&n, s, &all) {
+            if !good(&n) || !want[i] {
                 continue;
             }
             let mut f = z.by_index(i).map_err(|e| e.to_string())?;
@@ -961,11 +967,14 @@ fn unpack(b: Vec<u8>) -> Result<Vec<Item>, String> {
         let mut r = sevenz_rust2::ArchiveReader::new(std::io::Cursor::new(b), sevenz_rust2::Password::empty())
             .map_err(|e| e.to_string())?;
         let names: Vec<String> = r.archive().files.iter().map(|f| tidy_path(f.name())).collect();
-        let s = holds(&names);
-        let all: HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
+        let want: HashSet<String> = worth(&names)
+            .into_iter()
+            .zip(names)
+            .filter_map(|x| x.0.then_some(x.1))
+            .collect();
         r.for_each_entries(|f, d| {
             let n = tidy_path(f.name());
-            if f.is_directory() || !want(&n, s, &all) {
+            if f.is_directory() || !good(&n) || !want.contains(&n) {
                 std::io::copy(d, &mut std::io::sink())?;
                 return Ok(true);
             }
@@ -987,7 +996,8 @@ fn unpack(b: Vec<u8>) -> Result<Vec<Item>, String> {
     })
 }
 
-fn walk(p: &Path, at: &str, o: &mut Vec<Item>) {
+/// Every file in a folder.
+pub fn walk(p: &Path, at: &str, o: &mut Vec<Item>) {
     let n = p.file_name().map_or(String::new(), |x| x.to_string_lossy().to_string());
     if p.is_dir() {
         let mut l: Vec<PathBuf> = fs::read_dir(p)
@@ -1023,6 +1033,8 @@ impl Store {
             Vec<String>,
             Vec<String>,
         ) = (vec![], vec![], vec![], vec![], vec![]);
+        // Friday Night Funkin' mods, and the folder each was in
+        let mut mods: Vec<(PathBuf, String)> = vec![];
         for f in flat {
             if !is_pack(&f.path) {
                 if ext(&f.path) == "rar" {
@@ -1046,8 +1058,12 @@ impl Store {
                     said.push(self.load_backup(p, say)?);
                     continue;
                 }
+                if addon::is_mod(&names_in(p)) {
+                    mods.push((p.clone(), dir_of(&f.path).into()));
+                    continue;
+                }
             }
-            let l = match f.bytes().map_err(|e| e.to_string()).and_then(unpack) {
+            let l = match f.bytes().map_err(|e| e.to_string()).and_then(|b| unpack(b, worth)) {
                 Ok(l) => l,
                 Err(e) => {
                     bad.push(format!("{name}: {e}"));
@@ -1059,9 +1075,9 @@ impl Store {
             let mut mine = vec![];
             let at = dir_of(&f.path).to_string();
             for x in l {
-                if matches!(ext(&x.path).as_str(), "osz" | "qp" | "fnfc") {
+                if matches!(ext(&x.path).as_str(), "osz" | "qp") {
                     hit = true;
-                    if let Ok(b) = x.bytes().map_err(|e| e.to_string()).and_then(unpack) {
+                    if let Ok(b) = x.bytes().map_err(|e| e.to_string()).and_then(|b| unpack(b, worth)) {
                         let q = stem(&x.path);
                         for y in b {
                             mine.push(Item {
@@ -1081,27 +1097,41 @@ impl Store {
             // our own song files, when a few were exported together
             let own =
                 |x: &Item| ext(&x.path) == "txt" && x.bytes().map_or(false, |b| text(&b).starts_with("featherkey 1"));
-            let arrows = crate::arrows::find(&mine);
-            if hit || mine.iter().any(|x| fnf::is_inst(&x.path)) {
-                skins.extend(crate::arrows::skins(&arrows));
-                songs.extend(fnf::songs(mine, &arrows, say))
+            if hit {
+                songs.extend(mine)
             } else if mine.iter().any(own) {
                 loose.extend(mine)
-            } else if !arrows.is_empty() {
-                skins.extend(crate::arrows::skins(&arrows))
             } else {
                 skins.push((s, mine))
             }
         }
-        // a Friday Night Funkin' mod that is a folder, or the files of one song
-        let arrows = crate::arrows::find(&loose);
-        if loose.iter().any(|f| fnf::is_inst(&f.path)) {
-            loose = fnf::songs(loose, &arrows, say)
-        } else if !arrows.is_empty() {
-            // the rest of that folder is pictures nothing else here can use
-            loose.retain(|f| is_song(&f.path) || ext(&f.path) == "txt")
+        // a mod that is a folder, or the files of one song
+        let names: Vec<String> = loose.iter().map(|f| f.path.clone()).collect();
+        if addon::is_mod(&names) {
+            mods.extend(
+                paths
+                    .iter()
+                    .filter(|p| p.is_dir() || !is_pack(&p.to_string_lossy()))
+                    .map(|p| (p.clone(), String::new())),
+            );
+            if !names.iter().any(|n| is_song(n)) {
+                // nothing else here can use the rest of it
+                loose.retain(|f| ext(&f.path) == "txt")
+            }
         }
-        skins.extend(crate::arrows::skins(&arrows));
+        // its files are only needed until the songs are added
+        let mut got = None;
+        if !mods.is_empty() {
+            match addon::read(&mods, say) {
+                Ok(mut g) => {
+                    songs.append(&mut g.songs);
+                    skins.append(&mut g.skins);
+                    bad.append(&mut g.bad);
+                    got = Some(g)
+                }
+                Err(e) => bad.push(e),
+            }
+        }
         let texts: Vec<String> = loose
             .iter()
             .filter(|f| ext(&f.path) == "txt" && f.size() < 50_000_000)
@@ -1139,7 +1169,7 @@ impl Store {
             skins.push(("Skin".into(), loose))
         } else if loose.iter().any(|f| is_song(&f.path)) {
             songs.extend(loose)
-        } else if !loose.is_empty()
+        } else if (!loose.is_empty() || got.is_some())
             && songs.is_empty()
             && skins.is_empty()
             && said.is_empty()

@@ -1,6 +1,10 @@
-//! Friday Night Funkin' mods: Codename, Psych, the base game (V-Slice) and Kade, which older mods use as well. Their
-//! songs are turned into charts and sounds the rest of the importer knows.
-use crate::import::{dir_of, ext, is_sound, stem, text, Item};
+//! Songs: from Codename, Psych, the base game (V-Slice) and Kade, which older mods use as well. They are turned into
+//! charts and sounds the game knows.
+use crate::{arrows, cast};
+use featherkey::{
+    cast::{file, list, num, plain, word},
+    import::{dir_of, ext, is_inst, is_sound, stem, text, Item},
+};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
@@ -31,28 +35,6 @@ struct Side {
     or: Vec<String>,
     /// Other names the folder of the song may have.
     known: String,
-}
-
-pub(crate) fn num(v: &Value) -> f64 {
-    v.as_f64()
-        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-        .unwrap_or(0.)
-}
-
-pub(crate) fn list(v: &Value) -> &[Value] {
-    v.as_array().map_or(&[], |l| l)
-}
-
-pub(crate) fn word<'a>(v: &'a Value) -> &'a str {
-    v.as_str().map_or("", |s| s.trim())
-}
-
-/// The same song is written "Dad Battle", "dad-battle" and "dadbattle".
-pub(crate) fn plain(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(|c| c.to_lowercase())
-        .collect()
 }
 
 /// "dad-battle" as people write it.
@@ -484,13 +466,8 @@ pub(crate) fn mod_of(p: &str) -> String {
     i.checked_sub(1).and_then(|i| l.get(i)).unwrap_or(&"").to_string()
 }
 
-pub fn is_inst(p: &str) -> bool {
-    let s = stem(p).to_lowercase();
-    is_sound(p) && (s == "inst" || s.starts_with("inst-"))
-}
-
-/// Finds their songs in a pile of files. They come back as charts with one sound each; what is not theirs stays.
-pub fn songs(list: Vec<Item>, arrows: &[crate::arrows::Found], say: &mut dyn FnMut(String)) -> Vec<Item> {
+/// Finds their songs in a pile of files. They come back as charts with one sound each.
+pub fn songs(list: Vec<Item>, all_arrows: &[arrows::Found], say: &mut dyn FnMut(String)) -> Vec<Item> {
     let maybe = |p: &str| {
         let s = stem(p).to_lowercase();
         ext(p) == "json"
@@ -499,7 +476,7 @@ pub fn songs(list: Vec<Item>, arrows: &[crate::arrows::Found], say: &mut dyn FnM
             && !s.contains("-metadata")
     };
     if !list.iter().any(|f| is_inst(&f.path)) || !list.iter().any(|f| maybe(&f.path)) {
-        return list;
+        return vec![];
     }
     let files: HashMap<String, usize> = list
         .iter()
@@ -542,7 +519,7 @@ pub fn songs(list: Vec<Item>, arrows: &[crate::arrows::Found], say: &mut dyn FnM
     // what each sound is made of, and which file it becomes
     let mut sounds: Vec<(Vec<usize>, String)> = vec![];
     let mut made: Vec<Item> = vec![];
-    let mut wings = crate::cast::Wings::new(&list);
+    let mut wings = cast::Wings::new(&list);
     let mut on_stage: HashSet<String> = HashSet::new();
     for (n, f) in charts.iter().enumerate() {
         if n % 20 == 0 {
@@ -618,13 +595,13 @@ pub fn songs(list: Vec<Item>, arrows: &[crate::arrows::Found], say: &mut dyn FnM
                     }
                 }
             };
-            let path = crate::cast::file(&folder, 2);
+            let path = file(&folder, 2);
             if on_stage.insert(path.clone()) {
-                let b = crate::arrows::nearest(arrows, &f.path);
+                let b = arrows::nearest(all_arrows, &f.path);
                 made.push(Item::new(path, b.unwrap_or(b"{\"name\":\"arrows\"}".to_vec())))
             }
             for side in 0..2 {
-                let path = crate::cast::file(&folder, side);
+                let path = file(&folder, side);
                 if !on_stage.contains(&path) {
                     if let Some(who) = wings.who(&s.cast[side], side == 0, &f.path) {
                         on_stage.insert(path.clone());
@@ -650,22 +627,9 @@ pub fn songs(list: Vec<Item>, arrows: &[crate::arrows::Found], say: &mut dyn FnM
             }
         }
     }
-    if made.is_empty() {
-        return list;
-    }
     let list: Vec<Arc<Item>> = list.into_iter().map(Arc::new).collect();
     for (parts, path) in sounds {
         made.push(Item::mix(path, parts.iter().map(|&i| list[i].clone()).collect()))
     }
-    let theirs = |f: &Item| {
-        ext(&f.path) == "json"
-            || crate::cast::is_part(&f.path)
-            || (is_sound(&f.path) && homes.iter().any(|h| h.1 == dir_of(&f.path)))
-    };
-    made.extend(
-        list.into_iter()
-            .filter(|f| !theirs(f))
-            .filter_map(|f| Arc::try_unwrap(f).ok()),
-    );
     made
 }

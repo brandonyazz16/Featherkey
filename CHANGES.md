@@ -1,3 +1,6 @@
+## 1.0.39
+Friday Night Funkin' mods are read by an add-on now, which you only get if you want it: Settings, Customize.
+
 ## 1.0.38
 The FNF look uses your own skin when a mod has no arrows and you have none from another one.
 

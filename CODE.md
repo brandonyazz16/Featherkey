@@ -6,7 +6,9 @@ You need [Rust](https://rustup.rs) and, on Windows, the Visual Studio C++ build 
 
     cargo run --release
 
-`cargo test --release` runs the tests. Some of them compare against songs and skins that aren't in here. Those pass without doing anything when the files are missing.
+The FNF add-on is built with `cargo build --release --workspace`, and works when it is next to the game.
+
+`cargo test --release --workspace` runs the tests. Some of them compare against songs and skins that aren't in here. Those pass without doing anything when the files are missing.
 
 Featherkey is made for Windows. It also starts on Linux, but that is only used for testing.
 
@@ -26,6 +28,9 @@ Featherkey is made for Windows. It also starts on Linux, but that is only used f
 | `src/song.rs` | The chart editor |
 | `src/edit.rs` | The layout editor (Customize) |
 | `src/import.rs`, `src/export.rs` | Songs from and to osu!, Etterna and Quaver, and backups |
+| `src/addon.rs` | Asks the FNF add-on to read a mod |
+| `src/cast.rs` | Shows songs from FNF mods the way they look there |
+| `fnf/` | The FNF add-on, a program of its own: songs, characters and arrows from Friday Night Funkin' mods |
 | `src/skin.rs` | Reads skins from all three games |
 | `src/forge.rs` | Builds skins, and exports them for osu! |
 | `src/flat.rs` | Takes a built skin apart, for the next two |

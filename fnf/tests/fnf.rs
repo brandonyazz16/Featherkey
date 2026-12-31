@@ -26,6 +26,7 @@ fn sound(level: i16, seconds: usize) -> Vec<u8> {
 
 fn fresh(d: &Path) -> Store {
     std::env::set_var("FEATHERKEY_HOME", d);
+    std::env::set_var("FEATHERKEY_FNF", env!("CARGO_BIN_EXE_Featherkey-FNF"));
     Store::open()
 }
 
@@ -353,6 +354,14 @@ fn mods_of_every_engine() {
         "Added 1 song, 2 charts. Added the skin mod. Pick it in Settings, Customize."
     );
     assert_ne!(s.settings.skin, "skin:mod");
+
+    // without the add-on it says what is missing
+    std::env::set_var("FEATHERKEY_FNF", d.join("nothing"));
+    let mut s = Store::open();
+    assert_eq!(
+        s.take(&[m.clone()], &mut |_| {}).unwrap(),
+        "FNF mods need the FNF add-on. Get it in Settings, Customize."
+    );
 
     // the engines themselves, when they are around: the same song is the same in all of them
     let Ok(real) = std::env::var("FK_FNF") else { return };

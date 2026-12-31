@@ -1,0 +1,21 @@
+[package]
+name = "featherkey-fnf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lets Featherkey read Friday Night Funkin' mods"
+
+[[bin]]
+name = "Featherkey-FNF"
+path = "src/main.rs"
+
+[dependencies]
+featherkey = { path = ".." }
+serde_json = { version = "1", features = ["preserve_order"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
+
+[target.'cfg(windows)'.dependencies]
+rfd = "0.15"
+
+[dev-dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }

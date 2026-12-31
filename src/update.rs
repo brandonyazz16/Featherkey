@@ -19,6 +19,8 @@ pub struct Found {
     url: String,
     /// What the file has to add up to, or it isn't used.
     pub sum: String,
+    /// The add-on of that version: where it is, and what it has to add up to.
+    pub addon: Option<(String, String)>,
 }
 
 /// Asks GitHub for the latest version. None if it is this one, an error if GitHub can't be asked.
@@ -60,14 +62,20 @@ pub fn read(answer: &[u8], own: &str) -> Option<Found> {
 /// One release, if it has a zip that can be checked.
 fn one(v: &Value) -> Option<(Vec<u32>, Found)> {
     let version = v["tag_name"].as_str()?.trim_start_matches('v').to_string();
-    let file = v["assets"]
-        .as_array()?
-        .iter()
-        .find(|x| x["name"].as_str().map_or(false, |n| n.ends_with(".zip")))?;
+    let find = |end: &str| {
+        let file = v["assets"]
+            .as_array()?
+            .iter()
+            .find(|x| x["name"].as_str().map_or(false, |n| n.ends_with(end)))?;
+        let sum = file["digest"].as_str()?.strip_prefix("sha256:")?.to_lowercase();
+        Some((file["browser_download_url"].as_str()?.to_string(), sum))
+    };
+    let (url, sum) = find(".zip")?;
     let found = Found {
         must: v["name"].as_str().unwrap_or("").to_lowercase().contains("[security]"),
-        url: file["browser_download_url"].as_str()?.into(),
-        sum: file["digest"].as_str()?.strip_prefix("sha256:")?.to_lowercase(),
+        addon: find(crate::addon::NAME),
+        url,
+        sum,
         version,
     };
     Some((numbers(&found.version)?, found))
@@ -84,13 +92,57 @@ pub fn install(found: &Found) -> Result<PathBuf, String> {
     let found = newest.as_ref().unwrap_or(found);
     let file = download(found)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // both have to be there before anything changes, since they belong together
+    let addon = match &found.addon {
+        Some(a) if crate::addon::is_there() => Some(checked(a)?),
+        _ => None,
+    };
     swap(&file, &found.sum, &exe)?;
+    if let Some(b) = addon {
+        put_addon(&b)?
+    }
     Ok(exe)
 }
 
+/// Gets the add-on that belongs to this version. One from an earlier version will do if this one came without.
+pub fn get_addon() -> Result<(), String> {
+    let own = env!("CARGO_PKG_VERSION");
+    let a = addon_for(&get(HOST, RELEASES)?, own).ok_or("There is no FNF add-on for this version yet.")?;
+    put_addon(&checked(&a)?)
+}
+
+pub fn addon_for(answer: &[u8], own: &str) -> Option<(String, String)> {
+    let all: Value = serde_json::from_slice(answer).ok()?;
+    let own = numbers(own)?;
+    let l = all.as_array()?.iter().filter(|x| x["draft"] != true).filter_map(one);
+    l.filter(|x| x.0 <= own && x.1.addon.is_some())
+        .max_by(|a, b| a.0.cmp(&b.0))?
+        .1
+        .addon
+}
+
+fn checked((url, sum): &(String, String)) -> Result<Vec<u8>, String> {
+    let b = from(url)?;
+    if sha256(&b) != *sum {
+        return Err("The download was damaged. Try again.".into());
+    }
+    Ok(b)
+}
+
+fn put_addon(b: &[u8]) -> Result<(), String> {
+    let to = crate::addon::place().ok_or("Can't find the Featherkey folder.")?;
+    let fresh = to.with_extension("new");
+    let e = |e| format!("Can't write to the Featherkey folder: {e}");
+    fs::write(&fresh, b).map_err(e)?;
+    fs::rename(&fresh, &to).map_err(e)
+}
+
 pub fn download(found: &Found) -> Result<Vec<u8>, String> {
-    let (host, path) = found
-        .url
+    from(&found.url)
+}
+
+fn from(url: &str) -> Result<Vec<u8>, String> {
+    let (host, path) = url
         .strip_prefix("https://")
         .and_then(|x| x.split_once('/'))
         .ok_or("GitHub sent a strange link.")?;

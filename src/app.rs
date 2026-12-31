@@ -113,6 +113,8 @@ enum News {
     /// The answer to "Check for updates".
     Checked(Result<Option<crate::update::Found>, String>),
     Updated(Result<PathBuf, String>),
+    /// How getting the add-on for FNF mods went.
+    Addon(Result<(), String>),
     Made(u64, Result<(Box<skin::Ready>, Look), String>),
     Forged(Result<(String, String), String>),
 }
@@ -333,6 +335,8 @@ struct Core {
     box_text: String,
     /// How "Check for updates" went.
     checked: String,
+    /// The add-on for FNF mods is being downloaded.
+    getting: bool,
     /// When a log was copied.
     copied: Option<Instant>,
     /// What the run on the end screen is worth, and when it was played.
@@ -611,6 +615,7 @@ impl Core {
             },
             box_text: String::new(),
             checked: String::new(),
+            getting: false,
             copied: None,
             worth: (0., None),
             osu_terms: None,
@@ -2786,6 +2791,14 @@ impl Core {
                         new.state = Fetch::Failed(e)
                     }
                 }
+                News::Addon(r) => {
+                    self.getting = false;
+                    let said = match r {
+                        Ok(_) => "Got it. Drop an FNF mod in here.".into(),
+                        Err(e) => e,
+                    };
+                    self.toast = Some((said, Instant::now()))
+                }
                 News::Say(m) => self.busy = m,
                 News::Picked(p) => self.take_files(p),
                 News::Backup(s, r) => {
@@ -4760,7 +4773,21 @@ impl Core {
                             self.set().back_wide = !s.back_wide;
                             self.save()
                         }
-                        if self.ui.toggle(
+                        // only there for those who have the add-on, or songs from when they did
+                        if !s.singers && !crate::addon::is_there() {
+                            let t = if self.getting {
+                                "Getting it"
+                            } else {
+                                "Get the FNF add-on"
+                            };
+                            if self.ui.button(p, x2, yy + 2. + dn(60.), cw, 42., t, false) && !self.getting {
+                                self.getting = true;
+                                let tx = self.news.0.clone();
+                                std::thread::spawn(move || {
+                                    let _ = tx.send(News::Addon(crate::update::get_addon()));
+                                });
+                            }
+                        } else if self.ui.toggle(
                             p,
                             x2,
                             yy + dn(60.),
