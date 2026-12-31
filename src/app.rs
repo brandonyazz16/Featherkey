@@ -5336,6 +5336,7 @@ impl Core {
                 }
                 ("newchart", k) => self.new_chart(k.parse().unwrap_or(4)),
                 ("state", _) => println!("{}", self.compose_state()),
+                ("front", _) => self.focused = true,
                 ("raw", k) => {
                     self.focused = true;
                     let d = w.next() == Some("1");

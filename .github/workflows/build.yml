@@ -25,17 +25,57 @@ jobs:
         run: cargo test --release --locked
       - name: Build
         run: cargo build --release --locked
+      - name: Start it once
+        run: |
+          mkdir -p shots home
+          FEATHERKEY_HOME="$PWD/home" FK_SCRIPT="ready;wait 60;shot shots/menu.ppm;key KeyS;section 3;wait 5;shot shots/video.ppm;key KeyS;auto;wait 150;shot shots/play.ppm;wait 2;quit" timeout 400 ./target/release/featherkey.exe || echo "exit $?"
+          cat home/crash.txt 2>/dev/null || true
+          ls -la --time-style=full-iso shots; test -f shots/play.ppm
+      - name: Look at the taskbar icon and the performance log
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          Add-Type 'using System; using System.Runtime.InteropServices; public class W { [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, IntPtr l); }'
+          New-Item -ItemType Directory -Force home2 | Out-Null
+          '{"perf": true}' | Set-Content home2/settings.json
+          $env:FEATHERKEY_HOME = "$PWD/home2"
+          $env:FK_SCRIPT = "ready;front;wait 60;auto;wait 400;end;wait 60;key Escape;wait 4000;quit"
+          $p = Start-Process ./target/release/featherkey.exe -PassThru
+          for ($i = 0; $i -lt 60 -and $p.MainWindowHandle -eq 0; $i++) { Start-Sleep 1; $p.Refresh() }
+          foreach ($n in 0, 1) {
+            # the window can be there a moment before its icons
+            for ($i = 0; $i -lt 40; $i++) {
+              $p.Refresh()
+              $icon = [W]::SendMessage($p.MainWindowHandle, 0x7F, [IntPtr]$n, [IntPtr]0)
+              if ($icon -ne 0) { break }
+              Start-Sleep -Milliseconds 500
+            }
+            Write-Output "asked $($i + 1) times, exited: $($p.HasExited)"
+            if ($icon -eq 0) { throw "icon $n is missing" }
+            $b = [System.Drawing.Icon]::FromHandle($icon).ToBitmap()
+            Write-Output "icon $n is $($b.Width)x$($b.Height)"
+            $b.Save("$PWD/shots/icon$n.png")
+          }
+          for ($i = 0; $i -lt 90 -and -not (Test-Path home2/performance.txt); $i++) { Start-Sleep 1 }
+          Get-Content home2/performance.txt
+          Get-Content home2/crash.txt -ErrorAction SilentlyContinue
+          Stop-Process $p -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: shots
+          path: shots
       - name: Package
         run: |
-          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           mkdir -p out/Featherkey
           cp target/release/featherkey.exe out/Featherkey/Featherkey.exe
           cp assets/Licenses.txt out/Featherkey/Licenses.txt
-          (cd out && 7z a -tzip -mx=7 "Featherkey-$VERSION.zip" Featherkey > /dev/null)
+      # GitHub zips it. What you download is what goes into a release, as it is.
       - uses: actions/upload-artifact@v5
         with:
           name: Featherkey-Windows
-          path: out/Featherkey-*.zip
+          path: out
+          if-no-files-found: error
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -43,4 +83,5 @@ jobs:
         # a release made by hand is left alone
         run: |
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 && exit 0
-          gh release create "$GITHUB_REF_NAME" out/Featherkey-*.zip --title "Featherkey ${GITHUB_REF_NAME#v}" --notes "Unzip it and run Featherkey.exe."
+          (cd out && 7z a -tzip -mx=7 Featherkey-Windows.zip Featherkey > /dev/null)
+          gh release create "$GITHUB_REF_NAME" out/Featherkey-Windows.zip --title "Featherkey ${GITHUB_REF_NAME#v}" --notes "Unzip it and run Featherkey.exe."
