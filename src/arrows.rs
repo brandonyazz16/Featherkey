@@ -211,62 +211,6 @@ fn board(l: &[Lane]) -> Vec<u8> {
     b
 }
 
-/// Plain arrows of our own, for when no mod brought any.
-pub fn ours() -> crate::skin::Image {
-    let n = CELL as i32;
-    let colors = [[168, 98, 208], [70, 180, 236], [88, 206, 104], [232, 84, 92]];
-    // pointing left, inside a square from -1 to 1. `grow` makes it bigger all around
-    let arrow = |x: f32, y: f32, grow: f32| {
-        let head = x > -0.8 - grow * 1.4 && x < 0.05 + grow && y.abs() < (x + 0.8) * 0.95 + grow * 1.4;
-        let tail = x >= 0. && x < 0.76 + grow && y.abs() < 0.3 + grow;
-        head || tail
-    };
-    let mut o = vec![0u8; (n * n * 20 * 4) as usize];
-    for (lane, color) in colors.into_iter().enumerate() {
-        for row in 0..5 {
-            for y in 0..n {
-                for x in 0..n {
-                    let (mut sum, mut hits) = ([0f32; 3], 0f32);
-                    for (dx, dy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
-                        let at = |v: i32, d: f32| (v as f32 + d) / n as f32 * 2. - 1.;
-                        let (a, b) = (at(x, dx), at(y, dy));
-                        let (u, v) = match lane {
-                            0 => (a, b),
-                            1 => (-b, a),
-                            2 => (b, a),
-                            _ => (-a, b),
-                        };
-                        let dot = match row {
-                            1 | 2 => {
-                                let inside = a.abs() < 0.3 && (row == 1 || a * a + (b + 1.) * (b + 1.) < 0.09);
-                                inside.then_some(color)
-                            }
-                            _ if arrow(u, v, 0.) => Some(match row {
-                                0 => color,
-                                3 => [92, 96, 108],
-                                _ => color.map(|c: i32| c * 2 / 3),
-                            }),
-                            _ if arrow(u, v, 0.12) => Some([24, 24, 30]),
-                            _ => None,
-                        };
-                        if let Some(c) = dot {
-                            (0..3).for_each(|i| sum[i] += c[i] as f32 / 4.);
-                            hits += 0.25
-                        }
-                    }
-                    let see = if matches!(row, 1 | 2) { 0.6 } else { 1. };
-                    let i = (((row * n + y) * n * 4 + lane as i32 * n + x) * 4) as usize;
-                    for k in 0..3 {
-                        o[i + k] = (sum[k] * see) as u8
-                    }
-                    o[i + 3] = (hits * 255. * see) as u8
-                }
-            }
-        }
-    }
-    crate::skin::Image::with_copies(o, n as usize * 4, n as usize * 5)
-}
-
 /// Whether a file can be a sheet with arrows, or its list.
 pub fn is_part(p: &str) -> bool {
     let l = p.to_lowercase();

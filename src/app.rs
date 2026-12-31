@@ -1714,8 +1714,9 @@ impl Core {
                     images.push((i, image))
                 }
             }
-            let arrows = l[2].as_ref().and_then(|p| crate::cast::load_arrows(p));
-            images.push((2, arrows.unwrap_or_else(crate::arrows::ours)));
+            if let Some(i) = l[2].as_ref().and_then(|p| crate::cast::load_arrows(p)) {
+                images.push((2, i))
+            }
             let _ = tx.send(News::Duo(run, crate::cast::Stage::new(singers, you, other), images));
         });
     }
@@ -2936,7 +2937,37 @@ impl Core {
         let plain = self.duo.is_none() && !self.duo_coming;
         if let Some((d, _)) = &self.duo {
             let bare = self.back.is_none() || set.back_play == 0;
-            d.draw(p, r, bare, set.look.upscroll, set.speed, w, h)
+            d.draw_back(p, r, bare, w, h);
+            // your own skin for both, if there are none of their arrows
+            let k = r.lanes.len();
+            let skin = self.ready.as_ref().map(|x| &*x.0);
+            let kind = skin.filter(|s| s.key_count == k).map(|s| s.setup.kind);
+            let mut look = set.look.clone();
+            look.lane_solid = 0.;
+            let wide = field::geo(&look, k, kind, w, h).lane_width * k as f32;
+            look.lane *= (w * 0.46 / wide).min(1.);
+            let own = |p: &mut Pen, run: &Run, mid: f32| {
+                let look = Look { x: mid, ..look.clone() };
+                let f = field::Frame {
+                    run,
+                    look: &look,
+                    skin,
+                    even: set.even_holds,
+                    line_up: set.line_up,
+                    speed: set.speed,
+                    mine: set.mine,
+                    hitboxes: false,
+                    note_shape: self.art,
+                    keys: None,
+                    mini: true,
+                    edit: false,
+                    game: None,
+                    boxes: None,
+                };
+                field::draw(p, &f, w, h)
+            };
+            d.draw_notes(p, r, look.upscroll, set.speed, (w, h), own);
+            d.draw_board(p, r, look.upscroll, w, h)
         }
         if plain {
             field::draw(

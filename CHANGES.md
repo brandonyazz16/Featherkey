@@ -1,3 +1,6 @@
+## 1.0.38
+The FNF look uses your own skin when a mod has no arrows and you have none from another one.
+
 ## 1.0.37
 Songs from Friday Night Funkin' mods can look like they do there: both sides, the characters, the arrows, and Sick, Good, Bad and Shit. Off by default: Settings, Customize, FNF look.
 Their arrows are added as skins too.

@@ -698,7 +698,8 @@ pub struct Stage {
     pub you: usize,
     /// The other side, playing itself.
     pub other: Option<Run>,
-    arrows: u32,
+    /// Their arrows. Without any, both sides are drawn with your own skin.
+    arrows: Option<u32>,
     /// How much of the run is counted already.
     seen: usize,
     score: i64,
@@ -726,7 +727,7 @@ impl Stage {
             singers,
             you,
             other,
-            arrows: 0,
+            arrows: None,
             seen: 0,
             score: 0,
             misses: 0,
@@ -746,7 +747,7 @@ impl Stage {
             match self.singers.get_mut(w) {
                 Some(Some(s)) => s.tex = tex,
                 Some(None) => {}
-                None => self.arrows = tex,
+                None => self.arrows = Some(tex),
             }
         }
         (first, n)
@@ -800,8 +801,17 @@ impl Stage {
         }
     }
 
-    /// `bare` is when the song has no picture behind it.
-    pub fn draw(&self, p: &mut Pen, r: &Run, bare: bool, up: bool, speed: f64, w: f32, h: f32) {
+    /// Who plays a side.
+    fn side<'a>(&'a self, i: usize, r: &'a Run) -> Option<&'a Run> {
+        if i == self.you {
+            Some(r)
+        } else {
+            self.other.as_ref()
+        }
+    }
+
+    /// Who sings, and what is behind them. `bare` is when the song has no picture.
+    pub fn draw_back(&self, p: &mut Pen, r: &Run, bare: bool, w: f32, h: f32) {
         let beat = r
             .tempo
             .iter()
@@ -812,7 +822,6 @@ impl Stage {
         // four steps, as in the original
         let stay = beat.1.clamp(0.2, 1.);
         let idle = (0, (r.now - beat.0).rem_euclid(beat.1 * 2.));
-        let side = |i: usize| if i == self.you { Some(r) } else { self.other.as_ref() };
         // a wall and a floor, or whoever wears black would be gone
         if bare {
             p.rect(0., 0., w, h, grey(46));
@@ -827,20 +836,33 @@ impl Stage {
             let Some(s) = s else { continue };
             let mid = if i == 0 { w * 0.72 } else { w * 0.28 };
             let floor = h * 0.93;
-            let (pose, since) = side(i).map_or(idle, |r| Self::pose(r, stay, idle));
+            let (pose, since) = self.side(i, r).map_or(idle, |r| Self::pose(r, stay, idle));
             s.draw(p, pose, since, mid, floor, z)
         }
-        // the enemy on the left, the player on the right
-        for i in [1, 0] {
-            if let Some(q) = side(i) {
-                let mid = if i == 0 { w * 0.747 } else { w * 0.247 };
-                self.lanes(p, q, mid, up, speed, w, h)
-            }
-        }
-        self.board(p, r, up, w, h)
     }
 
-    fn lanes(&self, p: &mut Pen, r: &Run, mid: f32, up: bool, speed: f64, w: f32, h: f32) {
+    /// The notes of both sides, the enemy on the left and the player on the right. `own` draws a side with your skin,
+    /// when there are no arrows of theirs: whose side it is, and where its middle is, from 0 to 1.
+    pub fn draw_notes(
+        &self,
+        p: &mut Pen,
+        r: &Run,
+        up: bool,
+        speed: f64,
+        (w, h): (f32, f32),
+        own: impl Fn(&mut Pen, &Run, f32),
+    ) {
+        for (i, mid) in [(1, 0.247), (0, 0.747)] {
+            match (self.side(i, r), self.arrows) {
+                (Some(q), Some(tex)) => self.lanes(p, tex, q, w * mid, up, speed, w, h),
+                (Some(q), None) => own(p, q, mid),
+                _ => {}
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lanes(&self, p: &mut Pen, tex: u32, r: &Run, mid: f32, up: bool, speed: f64, w: f32, h: f32) {
         let k = r.lanes.len();
         // as big as there, but both sides have to fit
         let size = (h * 0.1556).min(w * 0.46 / k as f32);
@@ -860,7 +882,7 @@ impl Stage {
                 light,
                 ..crate::field::PLAIN
             };
-            p.picture(self.arrows, x, y, s, tall, o)
+            p.picture(tex, x, y, s, tall, o)
         };
         for c in 0..k {
             let row = if r.down[c] { 4 } else { 3 };
@@ -924,7 +946,7 @@ impl Stage {
     }
 
     /// Their health bar, score and calls.
-    fn board(&self, p: &mut Pen, r: &Run, up: bool, w: f32, h: f32) {
+    pub fn draw_board(&self, p: &mut Pen, r: &Run, up: bool, w: f32, h: f32) {
         let (wide, tall) = ((h * 0.83).min(w * 0.6), h * 0.0165);
         let (x, y) = (w / 2. - wide / 2., if up { h * 0.9 } else { h * 0.09 });
         let edge = h * 0.0055;
