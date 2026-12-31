@@ -353,6 +353,8 @@ pub struct Settings {
     pub volume: u32,
     pub menu_song: bool,
     pub back_menu: u32,
+    /// Songs from Friday Night Funkin' mods look like they do there.
+    pub singers: bool,
     pub back_wide: bool,
     pub back_play: u32,
     pub keys: BTreeMap<usize, Vec<String>>,
@@ -410,6 +412,7 @@ impl Default for Settings {
             menu_song: true,
             back_menu: 60,
             back_wide: false,
+            singers: false,
             back_play: 25,
             keys: [
                 (4, k(&["KeyD", "KeyF", "KeyJ", "KeyK"])),
@@ -484,6 +487,7 @@ impl Settings {
         s.volume = within(&v["vol"], 0., 100., s.volume as f64) as u32;
         s.timed_releases = v["rel"].as_bool().unwrap_or(s.timed_releases);
         s.back_menu = within(&v["backTitle"], 0., 100., s.back_menu as f64) as u32;
+        s.singers = v["singers"].as_bool().unwrap_or(s.singers);
         s.back_wide = v["backWide"].as_bool().unwrap_or(s.back_wide);
         s.back_play = within(&v["backPlay"], 0., 100., s.back_play as f64) as u32;
         s.menu_song = v["menuSong"].as_bool().unwrap_or(s.menu_song);
@@ -681,7 +685,7 @@ impl Settings {
         Self::note_look(&mut looks, self);
         o.remove("ui");
         let d = &self.video;
-        let add = json!({ "speed": self.speed, "rate": self.rate, "judge": self.judge, "rel": self.timed_releases, "offset": self.offset, "vol": self.volume, "menuSong": self.menu_song, "backTitle": self.back_menu, "backWide": self.back_wide, "backPlay": self.back_play, "keys": self.keys.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(), "mods": m, "looks": looks, "skin": self.skin, "even": self.even_holds, "fit": self.line_up, "boxes": self.boxes, "perf": self.perf, "keepPitch": self.keep_pitch, "blockWindowsKey": self.no_win, "panelWide": self.panel.0, "panelLeft": self.panel.1, "showJudges": self.show_judges, "updates": self.updates, "notNow": self.not_now, "accuracy": if self.osu_acc { "osu" } else { "etterna" }, "bestOsu": self.best_osu, "difficulty": if self.etterna { "etterna" } else { "osu" }, "mine": MINES[self.mine].0, "star": self.starred, "pin": self.pinned, "folders": self.folders, "where": self.folder_of, "together": self.together, "open": self.open, "song": self.song, "pick": self.pick, "best": self.best,
+        let add = json!({ "speed": self.speed, "rate": self.rate, "judge": self.judge, "rel": self.timed_releases, "offset": self.offset, "vol": self.volume, "menuSong": self.menu_song, "backTitle": self.back_menu, "backWide": self.back_wide, "singers": self.singers, "backPlay": self.back_play, "keys": self.keys.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(), "mods": m, "looks": looks, "skin": self.skin, "even": self.even_holds, "fit": self.line_up, "boxes": self.boxes, "perf": self.perf, "keepPitch": self.keep_pitch, "blockWindowsKey": self.no_win, "panelWide": self.panel.0, "panelLeft": self.panel.1, "showJudges": self.show_judges, "updates": self.updates, "notNow": self.not_now, "accuracy": if self.osu_acc { "osu" } else { "etterna" }, "bestOsu": self.best_osu, "difficulty": if self.etterna { "etterna" } else { "osu" }, "mine": MINES[self.mine].0, "star": self.starred, "pin": self.pinned, "folders": self.folders, "where": self.folder_of, "together": self.together, "open": self.open, "song": self.song, "pick": self.pick, "best": self.best,
             "video": { "screen": match d.screen { Screen::Windowed => "windowed", Screen::Borderless => "borderless", Screen::Fullscreen => "fullscreen" }, "monitor": d.monitor, "mode": d.mode, "vsync": d.sync == Sync::VSync, "cap": d.cap, "menuCap": d.menu_cap, "zoom": d.zoom, "fps": d.fps, "vulkan": d.vulkan } });
         for (k, v) in add.as_object().unwrap() {
             o.insert(k.clone(), v.clone());
@@ -914,8 +918,12 @@ fn safe_file(s: &str) -> String {
 }
 
 pub(crate) fn hash(s: &str) -> u64 {
-    s.bytes()
-        .fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+    hash_bytes(s.as_bytes())
+}
+
+pub(crate) fn hash_bytes(b: &[u8]) -> u64 {
+    b.iter()
+        .fold(0xcbf29ce484222325, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))
 }
 
 /// Written beside the old file first, so a crash can't leave half a file.

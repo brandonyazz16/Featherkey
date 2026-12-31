@@ -249,6 +249,7 @@ fn mods_of_every_engine() {
     put(&who.join("mod/songs/loud/Voices-tabi.wav"), &sound(20000, 1));
     let mut s = fresh(&d.join("voices"));
     assert_eq!(s.take(&[who], &mut |_| {}).unwrap(), "Added 1 song, 2 charts.");
+    let p2 = p.clone();
     let p = featherkey::audio::decode(s.audio(&find(&s, "Loud").unwrap()).unwrap()).unwrap();
     assert!(p.data.iter().all(|x| x[0] <= 1.), "too loud");
     assert!(p.data[4000][0] > 0.99);
@@ -256,6 +257,102 @@ fn mods_of_every_engine() {
         (p.data[20000][0] * 32768. - 8000.).abs() < 1.,
         "the rest keeps its volume"
     );
+
+    // who sings: one described by the mod, one only known by the names on the sheet, and one that isn't there
+    let sing = d.join("sing");
+    let chart = p2
+        .replace("Test Song", "Duet")
+        .replace(r#""bpm""#, r#""player1":"bf-cool","player2":"horns","bpm""#);
+    put(&sing.join("mod/data/duet/duet.json"), chart.as_bytes());
+    put(&sing.join("mod/songs/duet/Inst.wav"), &sound(8000, 3));
+    let sheet = |names: &[&str]| {
+        let l = names.iter().enumerate().map(|(i, n)| {
+            format!(r#"<SubTexture name="{n}0000" x="{}" y="0" width="20" height="40" frameX="-5" frameY="0" frameWidth="30" frameHeight="40"/>"#, i * 20)
+        });
+        format!("<TextureAtlas>{}</TextureAtlas>", l.collect::<String>())
+    };
+    let picture = {
+        let mut o = std::io::Cursor::new(vec![]);
+        image::RgbaImage::from_pixel(200, 40, image::Rgba([200, 30, 30, 255]))
+            .write_to(&mut o, image::ImageFormat::Png)
+            .unwrap();
+        o.into_inner()
+    };
+    put(&sing.join("mod/images/characters/COOL.png"), &picture);
+    put(
+        &sing.join("mod/images/characters/COOL.xml"),
+        sheet(&["rest", "l", "d", "u", "r"]).as_bytes(),
+    );
+    let moves = [
+        ("idle", "rest"),
+        ("singLEFT", "l"),
+        ("singDOWN", "d"),
+        ("singUP", "u"),
+        ("singRIGHT", "r"),
+    ]
+    .map(|(a, n)| format!(r#"{{"anim":"{a}","name":"{n}","fps":24,"offsets":[3,4],"indices":[]}}"#));
+    let who = format!(
+        r#"{{"image":"characters/COOL","scale":2,"flip_x":true,"animations":[{}]}}"#,
+        moves.join(",")
+    );
+    put(&sing.join("mod/characters/bf-cool.json"), who.as_bytes());
+    put(&sing.join("mod/images/tabi/HORNS.png"), &picture);
+    let names = [
+        "Horns idle",
+        "Horns left",
+        "Horns left miss",
+        "Horns down",
+        "Horns up",
+        "Horns right",
+    ];
+    put(&sing.join("mod/images/tabi/HORNS.xml"), sheet(&names).as_bytes());
+    let home = d.join("stage");
+    let mut s = fresh(&home);
+    assert_eq!(s.take(&[sing], &mut |_| {}).unwrap(), "Added 1 song, 2 charts.");
+    let song = find(&s, "Duet").unwrap();
+    let both = featherkey::cast::find(&home, &s.song_dir(&song.id));
+    let both = [0, 1].map(|i| both[i].clone().expect("someone is missing"));
+    assert!(both.iter().all(|p| featherkey::cast::load(p).is_some()));
+    let kept = std::fs::read(&both[0]).unwrap();
+    let head = String::from_utf8_lossy(kept.split(|c| *c == b'\n').next().unwrap()).to_string();
+    // drawn as they are, twice as big, moved by what the mod says
+    assert!(head.contains(r#""flip":false,"body":[7.0,-4.0,40.0,80.0]"#), "{head}");
+    let pick = song.charts.iter().position(|c| c.name == "Normal").unwrap();
+    let (you, other) = featherkey::cast::other_of(&song, pick);
+    assert_eq!((you, song.charts[other.unwrap()].name.as_str()), (0, "Normal (enemy)"));
+
+    // arrows come along as a skin, but the skin in use stays. On their own they are put on
+    let arrows = d.join("arrows");
+    let mut names = vec![];
+    for (side, color) in [("left", "purple"), ("down", "blue"), ("up", "green"), ("right", "red")] {
+        names.extend([
+            format!("arrow{}", side.to_uppercase()),
+            format!("{side} press"),
+            color.to_string(),
+        ]);
+        names.extend([format!("{color} hold piece"), format!("{color} hold end")])
+    }
+    let names: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
+    let wide = image::RgbaImage::from_pixel(400, 40, image::Rgba([200, 30, 30, 255]));
+    let mut o = std::io::Cursor::new(vec![]);
+    wide.write_to(&mut o, image::ImageFormat::Png).unwrap();
+    put(&arrows.join("mod/images/NOTE_assets.png"), &o.into_inner());
+    put(&arrows.join("mod/images/NOTE_assets.xml"), sheet(&names).as_bytes());
+    let mut s = fresh(&d.join("skin"));
+    assert_eq!(s.take(&[arrows.clone()], &mut |_| {}).unwrap(), "Added the skin mod.");
+    assert_eq!(s.settings.skin, "skin:mod");
+    put(&arrows.join("mod/songs/x/Inst.wav"), &sound(8000, 3));
+    put(
+        &arrows.join("mod/data/x/x.json"),
+        p2.replace("Test Song", "x").as_bytes(),
+    );
+    let mut s = fresh(&d.join("skin 2"));
+    let said = s.take(&[arrows], &mut |_| {}).unwrap();
+    assert_eq!(
+        said,
+        "Added 1 song, 2 charts. Added the skin mod. Pick it in Settings, Customize."
+    );
+    assert_ne!(s.settings.skin, "skin:mod");
 
     // the engines themselves, when they are around: the same song is the same in all of them
     let Ok(real) = std::env::var("FK_FNF") else { return };

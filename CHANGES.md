@@ -1,3 +1,8 @@
+## 1.0.37
+Songs from Friday Night Funkin' mods can look like they do there: both sides, the characters, the arrows, and Sick, Good, Bad and Shit. Off by default: Settings, Customize, FNF look.
+Their arrows are added as skins too.
+Add a mod again to get all of this for songs you have.
+
 ## 1.0.36
 Songs from Friday Night Funkin' mods are as loud as other songs, and find voices that are named after who sings.
 

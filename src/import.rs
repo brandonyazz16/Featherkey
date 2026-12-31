@@ -908,7 +908,7 @@ fn unpack(b: Vec<u8>) -> Result<Vec<Item>, String> {
         Fnf,
         Other,
     }
-    let want = |p: &str, holds: Holds| {
+    let want = |p: &str, holds: Holds, all: &HashSet<String>| {
         let small = || p.rsplit('/').next().unwrap().to_lowercase();
         !p.ends_with('/')
             && !junk(p)
@@ -917,6 +917,11 @@ fn unpack(b: Vec<u8>) -> Result<Vec<Item>, String> {
                 // those mods are mostly pictures and videos
                 Holds::Fnf => match ext(p).as_str() {
                     "json" | "fnfc" => true,
+                    // a sheet of pictures always has a list next to it
+                    "png" => {
+                        crate::cast::is_part(p) && all.contains(&format!("{}xml", &p[..p.len() - 3]).to_lowercase())
+                    }
+                    "xml" => crate::cast::is_part(p),
                     _ => is_sound(p) && (fnf::is_inst(p) || small().starts_with("voices")),
                 },
                 Holds::Other => true,
@@ -937,8 +942,9 @@ fn unpack(b: Vec<u8>) -> Result<Vec<Item>, String> {
             .map(|i| z.by_index_raw(i).map_or(String::new(), |f| tidy_path(f.name())))
             .collect();
         let s = holds(&names);
+        let all: HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
         for (i, n) in names.into_iter().enumerate() {
-            if n.is_empty() || !want(&n, s) {
+            if n.is_empty() || !want(&n, s, &all) {
                 continue;
             }
             let mut f = z.by_index(i).map_err(|e| e.to_string())?;
@@ -956,9 +962,10 @@ fn unpack(b: Vec<u8>) -> Result<Vec<Item>, String> {
             .map_err(|e| e.to_string())?;
         let names: Vec<String> = r.archive().files.iter().map(|f| tidy_path(f.name())).collect();
         let s = holds(&names);
+        let all: HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
         r.for_each_entries(|f, d| {
             let n = tidy_path(f.name());
-            if f.is_directory() || !want(&n, s) {
+            if f.is_directory() || !want(&n, s, &all) {
                 std::io::copy(d, &mut std::io::sink())?;
                 return Ok(true);
             }
@@ -1074,18 +1081,27 @@ impl Store {
             // our own song files, when a few were exported together
             let own =
                 |x: &Item| ext(&x.path) == "txt" && x.bytes().map_or(false, |b| text(&b).starts_with("featherkey 1"));
+            let arrows = crate::arrows::find(&mine);
             if hit || mine.iter().any(|x| fnf::is_inst(&x.path)) {
-                songs.extend(fnf::songs(mine, say))
+                skins.extend(crate::arrows::skins(&arrows));
+                songs.extend(fnf::songs(mine, &arrows, say))
             } else if mine.iter().any(own) {
                 loose.extend(mine)
+            } else if !arrows.is_empty() {
+                skins.extend(crate::arrows::skins(&arrows))
             } else {
                 skins.push((s, mine))
             }
         }
         // a Friday Night Funkin' mod that is a folder, or the files of one song
+        let arrows = crate::arrows::find(&loose);
         if loose.iter().any(|f| fnf::is_inst(&f.path)) {
-            loose = fnf::songs(loose, say)
+            loose = fnf::songs(loose, &arrows, say)
+        } else if !arrows.is_empty() {
+            // the rest of that folder is pictures nothing else here can use
+            loose.retain(|f| is_song(&f.path) || ext(&f.path) == "txt")
         }
+        skins.extend(crate::arrows::skins(&arrows));
         let texts: Vec<String> = loose
             .iter()
             .filter(|f| ext(&f.path) == "txt" && f.size() < 50_000_000)
@@ -1140,7 +1156,8 @@ impl Store {
                 Err(e) => bad.push(e),
             }
         }
-        if !songs.is_empty() {
+        let with_songs = !songs.is_empty();
+        if with_songs {
             said.push(self.add_songs(songs, say))
         }
         let mut names = vec![];
@@ -1152,9 +1169,16 @@ impl Store {
         }
         if !names.is_empty() {
             self.load_skins();
-            self.settings.skin = format!("skin:{}", names[0]);
+            // it was the songs you wanted, so your skin stays
+            if !with_songs {
+                self.settings.skin = format!("skin:{}", names[0])
+            }
             said.push(if names.len() == 1 {
-                format!("Added the skin {}.", names[0])
+                if with_songs {
+                    format!("Added the skin {}. Pick it in Settings, Customize.", names[0])
+                } else {
+                    format!("Added the skin {}.", names[0])
+                }
             } else {
                 format!("Added {} skins. Pick one in Settings, Customize.", names.len())
             })
@@ -1549,8 +1573,16 @@ impl Store {
                 home.charts.push(c);
                 added += 1
             }
-            if at.is_some() && self.keep_art(&home.id, |n| g.art[n].and_then(|i| list[i].bytes().ok())) {
-                drawn += 1
+            let singers = [0, 1, 2].map(|n| {
+                let p = crate::cast::file(dir_of(&g.from[0].0), n).to_lowercase();
+                by.get(&p).and_then(|i| list[*i].bytes().ok())
+            });
+            let stage = |st: &Self, id: &str| crate::cast::keep_all(&st.dir, &st.song_dir(id), |n| singers[n].clone());
+            if at.is_some() {
+                let art = self.keep_art(&home.id, |n| g.art[n].and_then(|i| list[i].bytes().ok()));
+                if stage(self, &home.id) || art {
+                    drawn += 1
+                }
             }
             if added == 0 {
                 first = first.or(Some(home.title));
@@ -1580,6 +1612,7 @@ impl Store {
                 Ok(_) => {
                     if fresh {
                         self.keep_art(&home.id, |n| g.art[n].and_then(|i| list[i].bytes().ok()));
+                        stage(self, &home.id);
                     }
                 }
                 Err(e) => {

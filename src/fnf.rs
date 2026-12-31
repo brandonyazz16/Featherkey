@@ -19,6 +19,8 @@ struct Side {
     notes: Vec<(f64, usize, f64)>,
     enemy: Vec<(f64, usize, f64)>,
     enemy_keys: usize,
+    /// Who sings: you, and the enemy.
+    cast: [String; 2],
     /// ms, BPM
     tempo: Vec<(f64, f64)>,
     preview: f64,
@@ -31,22 +33,22 @@ struct Side {
     known: String,
 }
 
-fn num(v: &Value) -> f64 {
+pub(crate) fn num(v: &Value) -> f64 {
     v.as_f64()
         .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
         .unwrap_or(0.)
 }
 
-fn list(v: &Value) -> &[Value] {
+pub(crate) fn list(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], |l| l)
 }
 
-fn word<'a>(v: &'a Value) -> &'a str {
+pub(crate) fn word<'a>(v: &'a Value) -> &'a str {
     v.as_str().map_or("", |s| s.trim())
 }
 
 /// The same song is written "Dad Battle", "dad-battle" and "dadbattle".
-fn plain(s: &str) -> String {
+pub(crate) fn plain(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(|c| c.to_lowercase())
@@ -54,7 +56,7 @@ fn plain(s: &str) -> String {
 }
 
 /// "dad-battle" as people write it.
-fn pretty(s: &str) -> String {
+pub(crate) fn pretty(s: &str) -> String {
     if s.chars().any(|c| c.is_uppercase()) {
         return s.trim().replace('_', " ");
     }
@@ -178,11 +180,12 @@ fn codename(v: &Value, f: &Item, near: &Near) -> Option<Side> {
                 .filter(|l| num(&l["type"]) == kind)
                 .max_by_key(|l| list(&l["notes"]).len())
         };
+        let who = |l: &Value| word(&l["characters"][0]).to_string();
         if let Some(l) = side(1.) {
-            (o.keys, o.notes) = (keys(l), notes(l))
+            (o.keys, o.notes, o.cast[0]) = (keys(l), notes(l), who(l))
         }
         if let Some(l) = side(0.) {
-            (o.enemy_keys, o.enemy) = (keys(l), notes(l))
+            (o.enemy_keys, o.enemy, o.cast[1]) = (keys(l), notes(l), who(l))
         }
         o.tempo.push((0., num(&get("bpm"))));
         let more = near.read(format!("{home}events.json")).unwrap_or_default();
@@ -202,7 +205,7 @@ fn codename(v: &Value, f: &Item, near: &Near) -> Option<Side> {
         // it also takes charts of the older kind as they are
         let old = older(v, f, near)?;
         (o.keys, o.notes, o.tempo) = (old.keys, old.notes, old.tempo);
-        (o.enemy_keys, o.enemy) = (old.enemy_keys, old.enemy);
+        (o.enemy_keys, o.enemy, o.cast) = (old.enemy_keys, old.enemy, old.cast);
         o.voices = old.voices
     }
     let (inst, voice) = (get("instSuffix"), get("vocalsSuffix"));
@@ -301,6 +304,7 @@ fn older(v: &Value, f: &Item, near: &Near) -> Option<Side> {
         notes: you,
         enemy: them,
         enemy_keys: keys,
+        cast: ["player1", "player2"].map(|k| word(&s[k]).into()),
         tempo,
         inst: vec!["Inst".into()],
         voices: if s["needsVoices"] == false {
@@ -400,6 +404,7 @@ fn base_game(v: &Value, f: &Item, near: &Near) -> Vec<Side> {
                 notes: side(0),
                 enemy: side(1),
                 enemy_keys: 4,
+                cast: ["player", "opponent"].map(|k| word(&who[k]).into()),
                 tempo: tempo.clone(),
                 // a share of the song in some files, ms in the others
                 preview: Some(num(&play["previewStart"])).filter(|x| *x > 1.).unwrap_or(0.),
@@ -458,7 +463,7 @@ fn written(s: &Side, audio: &str) -> String {
 }
 
 /// The name of the mod a file is from.
-fn mod_of(p: &str) -> String {
+pub(crate) fn mod_of(p: &str) -> String {
     let l: Vec<&str> = dir_of(p).split('/').filter(|x| !x.is_empty()).collect();
     let inside = |x: &str| {
         matches!(
@@ -485,7 +490,7 @@ pub fn is_inst(p: &str) -> bool {
 }
 
 /// Finds their songs in a pile of files. They come back as charts with one sound each; what is not theirs stays.
-pub fn songs(list: Vec<Item>, say: &mut dyn FnMut(String)) -> Vec<Item> {
+pub fn songs(list: Vec<Item>, arrows: &[crate::arrows::Found], say: &mut dyn FnMut(String)) -> Vec<Item> {
     let maybe = |p: &str| {
         let s = stem(p).to_lowercase();
         ext(p) == "json"
@@ -537,6 +542,8 @@ pub fn songs(list: Vec<Item>, say: &mut dyn FnMut(String)) -> Vec<Item> {
     // what each sound is made of, and which file it becomes
     let mut sounds: Vec<(Vec<usize>, String)> = vec![];
     let mut made: Vec<Item> = vec![];
+    let mut wings = crate::cast::Wings::new(&list);
+    let mut on_stage: HashSet<String> = HashSet::new();
     for (n, f) in charts.iter().enumerate() {
         if n % 20 == 0 {
             say(format!("Reading {} of {}", n + 1, charts.len()))
@@ -611,6 +618,20 @@ pub fn songs(list: Vec<Item>, say: &mut dyn FnMut(String)) -> Vec<Item> {
                     }
                 }
             };
+            let path = crate::cast::file(&folder, 2);
+            if on_stage.insert(path.clone()) {
+                let b = crate::arrows::nearest(arrows, &f.path);
+                made.push(Item::new(path, b.unwrap_or(b"{\"name\":\"arrows\"}".to_vec())))
+            }
+            for side in 0..2 {
+                let path = crate::cast::file(&folder, side);
+                if !on_stage.contains(&path) {
+                    if let Some(who) = wings.who(&s.cast[side], side == 0, &f.path) {
+                        on_stage.insert(path.clone());
+                        made.push(Item::mix(path, vec![who]))
+                    }
+                }
+            }
             let mut one = |s: &Side| {
                 let path = format!("{folder}{} {}.osu", safe(&s.level), made.len() + 1);
                 made.push(Item::new(path, written(s, &audio).into_bytes()))
@@ -636,8 +657,11 @@ pub fn songs(list: Vec<Item>, say: &mut dyn FnMut(String)) -> Vec<Item> {
     for (parts, path) in sounds {
         made.push(Item::mix(path, parts.iter().map(|&i| list[i].clone()).collect()))
     }
-    let theirs =
-        |f: &Item| ext(&f.path) == "json" || (is_sound(&f.path) && homes.iter().any(|h| h.1 == dir_of(&f.path)));
+    let theirs = |f: &Item| {
+        ext(&f.path) == "json"
+            || crate::cast::is_part(&f.path)
+            || (is_sound(&f.path) && homes.iter().any(|h| h.1 == dir_of(&f.path)))
+    };
     made.extend(
         list.into_iter()
             .filter(|f| !theirs(f))
