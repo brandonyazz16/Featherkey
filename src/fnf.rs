@@ -2,7 +2,11 @@
 //! songs are turned into charts and sounds the rest of the importer knows.
 use crate::import::{dir_of, ext, is_sound, stem, text, Item};
 use serde_json::Value;
-use std::{collections::HashMap, fmt::Write, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write,
+    sync::Arc,
+};
 
 /// One difficulty, with the side you play and the one you play against.
 #[derive(Default)]
@@ -519,6 +523,17 @@ pub fn songs(list: Vec<Item>, say: &mut dyn FnMut(String)) -> Vec<Item> {
         .iter()
         .filter(|f| maybe(&f.path) && f.size() < 60_000_000)
         .collect();
+    // "bopeebo-hard.json" is a chart, and "commands.json" next to it only looks like one
+    let named = |p: &str| plain(&stem(p)).starts_with(&plain(last_dir(p)));
+    let proper: HashSet<&str> = charts
+        .iter()
+        .filter(|f| named(&f.path))
+        .map(|f| dir_of(&f.path))
+        .collect();
+    let charts: Vec<&Item> = charts
+        .into_iter()
+        .filter(|f| named(&f.path) || !proper.contains(dir_of(&f.path)))
+        .collect();
     // what each sound is made of, and which file it becomes
     let mut sounds: Vec<(Vec<usize>, String)> = vec![];
     let mut made: Vec<Item> = vec![];
@@ -558,6 +573,23 @@ pub fn songs(list: Vec<Item>, say: &mut dyn FnMut(String)) -> Vec<Item> {
                 let mut voices: Vec<usize> = s.voices.iter().filter_map(|l| find(l)).collect();
                 if voices.is_empty() {
                     voices.extend(find(&s.or))
+                }
+                // or they go by the names of who sings
+                if voices.is_empty() && !s.or.is_empty() {
+                    let theirs = |p: &str| {
+                        Some(dir_of(p)) == home.map(|h| h.as_str())
+                            && is_sound(p)
+                            && stem(p).to_lowercase().starts_with("voices-")
+                    };
+                    let mut had = vec![];
+                    for (i, f) in list.iter().enumerate().filter(|f| theirs(&f.1.path)) {
+                        let name = stem(&f.path).to_lowercase();
+                        // the same one may be there as .ogg and .mp3
+                        if !had.contains(&name) {
+                            had.push(name);
+                            voices.push(i)
+                        }
+                    }
                 }
                 for v in voices {
                     if !parts.contains(&v) {

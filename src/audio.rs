@@ -166,6 +166,39 @@ pub fn is_mix(b: &[u8]) -> bool {
     b.starts_with(MIX)
 }
 
+/// Turns down only the moments that are too loud, so the rest keeps its volume.
+fn limit(p: &mut Pcm) {
+    let n = ((p.rate / 200.) as usize).max(1);
+    let want: Vec<f32> = p
+        .data
+        .chunks(n)
+        .map(|c| 1. / c.iter().fold(1f32, |m, x| m.max(x[0].abs()).max(x[1].abs())))
+        .collect();
+    if want.iter().all(|g| *g == 1.) {
+        return;
+    }
+    // the turn starts a moment early and is smooth, but never too little
+    let around = |l: &[f32], i: usize, by: usize| (i.saturating_sub(by), (i + by + 1).min(l.len()));
+    let low: Vec<f32> = (0..want.len())
+        .map(|i| {
+            let (a, b) = around(&want, i, 4);
+            want[a..b].iter().copied().fold(1., f32::min)
+        })
+        .collect();
+    let gain: Vec<f32> = (0..low.len())
+        .map(|i| {
+            let (a, b) = around(&low, i, 3);
+            low[a..b].iter().sum::<f32>() / (b - a) as f32
+        })
+        .collect();
+    for (i, x) in p.data.iter_mut().enumerate() {
+        let k = i / n;
+        let to = *gain.get(k + 1).unwrap_or(&gain[k]);
+        let g = gain[k] + (to - gain[k]) * (i % n) as f32 / n as f32;
+        *x = [(x[0] * g).clamp(-1., 1.), (x[1] * g).clamp(-1., 1.)]
+    }
+}
+
 fn decode_mix(b: &[u8]) -> Result<Pcm, String> {
     let mut parts = vec![];
     let mut rest = &b[MIX.len()..];
@@ -198,10 +231,7 @@ fn decode_mix(b: &[u8]) -> Result<Pcm, String> {
             x[1] += a[1] + (b[1] - a[1]) * f
         }
     }
-    let top = o.data.iter().fold(0f32, |m, x| m.max(x[0].abs()).max(x[1].abs()));
-    if top > 1. {
-        o.data.iter_mut().for_each(|x| *x = [x[0] / top, x[1] / top])
-    }
+    limit(&mut o);
     Ok(o)
 }
 

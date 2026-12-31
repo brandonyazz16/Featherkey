@@ -234,6 +234,29 @@ fn mods_of_every_engine() {
     let names: Vec<_> = one.charts.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["Hard", "Hard (enemy)"]);
 
+    // voices by who sings, a file that only looks like a chart, and more sound than fits
+    let who = d.join("who");
+    put(
+        &who.join("mod/data/loud/loud-hard.json"),
+        p.replace("Test Song", "loud").as_bytes(),
+    );
+    put(
+        &who.join("mod/data/loud/commands.json"),
+        p.replace("Test Song", "loud").as_bytes(),
+    );
+    put(&who.join("mod/songs/loud/Inst.wav"), &sound(8000, 3));
+    put(&who.join("mod/songs/loud/Voices-bf.wav"), &sound(20000, 1));
+    put(&who.join("mod/songs/loud/Voices-tabi.wav"), &sound(20000, 1));
+    let mut s = fresh(&d.join("voices"));
+    assert_eq!(s.take(&[who], &mut |_| {}).unwrap(), "Added 1 song, 2 charts.");
+    let p = featherkey::audio::decode(s.audio(&find(&s, "Loud").unwrap()).unwrap()).unwrap();
+    assert!(p.data.iter().all(|x| x[0] <= 1.), "too loud");
+    assert!(p.data[4000][0] > 0.99);
+    assert!(
+        (p.data[20000][0] * 32768. - 8000.).abs() < 1.,
+        "the rest keeps its volume"
+    );
+
     // the engines themselves, when they are around: the same song is the same in all of them
     let Ok(real) = std::env::var("FK_FNF") else { return };
     let mut all = std::collections::BTreeMap::<String, Vec<(String, Vec<(i64, usize)>, usize)>>::new();

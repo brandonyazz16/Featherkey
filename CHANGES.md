@@ -1,3 +1,6 @@
+## 1.0.36
+Songs from Friday Night Funkin' mods are as loud as other songs, and find voices that are named after who sings.
+
 ## 1.0.35
 Songs from Friday Night Funkin' mods have the enemy's charts too. Add a mod again to get them for songs you have.
 
