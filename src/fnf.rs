@@ -4,7 +4,7 @@ use crate::import::{dir_of, ext, is_sound, stem, text, Item};
 use serde_json::Value;
 use std::{collections::HashMap, fmt::Write, sync::Arc};
 
-/// One difficulty, only the side you play.
+/// One difficulty, with the side you play and the one you play against.
 #[derive(Default)]
 struct Side {
     title: String,
@@ -13,6 +13,8 @@ struct Side {
     keys: usize,
     /// ms, column, ms it ends or 0
     notes: Vec<(f64, usize, f64)>,
+    enemy: Vec<(f64, usize, f64)>,
+    enemy_keys: usize,
     /// ms, BPM
     tempo: Vec<(f64, f64)>,
     preview: f64,
@@ -161,17 +163,23 @@ fn codename(v: &Value, f: &Item, near: &Near) -> Option<Side> {
                 .collect()
         };
         let lines = list(&v["strumLines"]);
-        // yours, or the busiest one if none are
-        let mine = lines
-            .iter()
-            .filter(|l| num(&l["type"]) == 1. && !l["type"].is_null())
-            .find(|l| !list(&l["notes"]).is_empty())
-            .or_else(|| lines.iter().max_by_key(|l| list(&l["notes"]).len()))?;
-        o.keys = (num(&mine["keyCount"]) as usize).max(0);
-        if o.keys == 0 {
-            o.keys = 4
+        let keys = |l: &Value| match num(&l["keyCount"]) as usize {
+            0 => 4,
+            k => k,
+        };
+        // the busiest one, when a side has a few
+        let side = |kind: f64| {
+            lines
+                .iter()
+                .filter(|l| num(&l["type"]) == kind)
+                .max_by_key(|l| list(&l["notes"]).len())
+        };
+        if let Some(l) = side(1.) {
+            (o.keys, o.notes) = (keys(l), notes(l))
         }
-        o.notes = notes(mine);
+        if let Some(l) = side(0.) {
+            (o.enemy_keys, o.enemy) = (keys(l), notes(l))
+        }
         o.tempo.push((0., num(&get("bpm"))));
         let more = near.read(format!("{home}events.json")).unwrap_or_default();
         for e in list(&v["events"]).iter().chain(list(&more["events"])) {
@@ -190,6 +198,7 @@ fn codename(v: &Value, f: &Item, near: &Near) -> Option<Side> {
         // it also takes charts of the older kind as they are
         let old = older(v, f, near)?;
         (o.keys, o.notes, o.tempo) = (old.keys, old.notes, old.tempo);
+        (o.enemy_keys, o.enemy) = (old.enemy_keys, old.enemy);
         o.voices = old.voices
     }
     let (inst, voice) = (get("instSuffix"), get("vocalsSuffix"));
@@ -285,7 +294,9 @@ fn older(v: &Value, f: &Item, near: &Near) -> Option<Side> {
         artist: word(&s["artist"]).into(),
         level,
         keys,
-        notes: if you.is_empty() { them } else { you },
+        notes: you,
+        enemy: them,
+        enemy_keys: keys,
         tempo,
         inst: vec!["Inst".into()],
         voices: if s["needsVoices"] == false {
@@ -374,10 +385,6 @@ fn base_game(v: &Value, f: &Item, near: &Near) -> Vec<Side> {
                     })
                     .collect()
             };
-            let mut notes = side(0);
-            if notes.is_empty() {
-                notes = side(1)
-            }
             Side {
                 title: title.clone(),
                 artist: match word(&meta["artist"]) {
@@ -386,7 +393,9 @@ fn base_game(v: &Value, f: &Item, near: &Near) -> Vec<Side> {
                 },
                 level: pretty(level),
                 keys: 4,
-                notes,
+                notes: side(0),
+                enemy: side(1),
+                enemy_keys: 4,
                 tempo: tempo.clone(),
                 // a share of the song in some files, ms in the others
                 preview: Some(num(&play["previewStart"])).filter(|x| *x > 1.).unwrap_or(0.),
@@ -519,7 +528,7 @@ pub fn songs(list: Vec<Item>, say: &mut dyn FnMut(String)) -> Vec<Item> {
         }
         for s in read(f, &near) {
             // the last one is who the girl on the speakers shoots at, not something to play
-            if s.notes.is_empty() || plain(&s.level) == "picospeaker" {
+            if (s.notes.is_empty() && s.enemy.is_empty()) || plain(&s.level) == "picospeaker" {
                 continue;
             }
             let common = |d: &str| {
@@ -570,8 +579,22 @@ pub fn songs(list: Vec<Item>, say: &mut dyn FnMut(String)) -> Vec<Item> {
                     }
                 }
             };
-            let path = format!("{folder}{} {}.osu", safe(&s.level), made.len() + 1);
-            made.push(Item::new(path, written(&s, &audio).into_bytes()))
+            let mut one = |s: &Side| {
+                let path = format!("{folder}{} {}.osu", safe(&s.level), made.len() + 1);
+                made.push(Item::new(path, written(s, &audio).into_bytes()))
+            };
+            if !s.notes.is_empty() {
+                one(&s)
+            }
+            // when both sing the same, one is enough
+            if !s.enemy.is_empty() && s.enemy != s.notes {
+                one(&Side {
+                    level: format!("{} (enemy)", s.level),
+                    keys: s.enemy_keys,
+                    notes: s.enemy.clone(),
+                    ..s
+                })
+            }
         }
     }
     if made.is_empty() {

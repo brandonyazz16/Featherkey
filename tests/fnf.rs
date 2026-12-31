@@ -110,15 +110,25 @@ fn mods_of_every_engine() {
     let code = find(&s, "Codename Song").unwrap();
     for x in two.iter().chain([&base, &erect, &code]) {
         let c = x.charts.iter().max_by_key(|c| c.notes.len()).unwrap();
+        // the other side is a chart of its own
+        let enemy = x
+            .charts
+            .iter()
+            .find(|e| e.name == format!("{} (enemy)", c.name))
+            .unwrap();
+        assert_eq!(enemy.notes[0].time, 1., "{}", x.title);
+        assert_eq!(enemy.notes[0].lane, 0);
         let got: Vec<_> = c.notes.iter().map(|n| (n.time, n.lane, n.end)).collect();
         assert_eq!(got, want, "{}", x.title);
         assert_eq!(c.keys, 4);
         let t: Vec<_> = x.tempo_of(c).iter().map(|t| (t.at, t.bpm.round())).collect();
         assert_eq!(t, [(0., 120.), (2., 240.)], "{}", x.title);
     }
-    assert_eq!(code.charts[0].name, "Insane");
-    assert_eq!((base.charts.len(), base.artist.as_str()), (2, "Someone"));
-    let mut names: Vec<_> = two.iter().map(|x| x.charts[0].name.as_str()).collect();
+    assert!(code.charts.iter().any(|c| c.name == "Insane"));
+    assert_eq!(code.charts.len(), 2);
+    assert_eq!((base.charts.len(), base.artist.as_str()), (3, "Someone"));
+    let names = two.iter().flat_map(|x| x.charts.iter().map(|c| c.name.as_str()));
+    let mut names: Vec<_> = names.filter(|n| !n.contains("enemy")).collect();
     names.sort();
     assert_eq!(names, ["Hard", "Normal"]);
 
@@ -144,7 +154,7 @@ fn mods_of_every_engine() {
 
     // twice is not double
     let n = s.songs.len();
-    assert_eq!(s.take(&[m], &mut |_| {}).unwrap(), "You already have that.");
+    assert_eq!(s.take(&[m.clone()], &mut |_| {}).unwrap(), "You already have that.");
     assert_eq!(s.songs.len(), n);
     let again = fresh(&d.join("home"));
     assert_eq!(again.songs.len(), n);
@@ -184,11 +194,14 @@ fn mods_of_every_engine() {
         ],
     );
     let mut s = fresh(&d.join("zips"));
-    assert_eq!(s.take(&[fnfc], &mut |_| {}).unwrap(), "Added 1 song, 2 charts.");
+    assert_eq!(s.take(&[fnfc], &mut |_| {}).unwrap(), "Added 1 song, 3 charts.");
     assert_eq!(level(&s, &find(&s, "Zipped Song").unwrap()), [12000, 8000]);
     let mut s = fresh(&d.join("zips 2"));
-    assert_eq!(s.take(&[psych], &mut |_| {}).unwrap(), "Added 2 songs, 3 charts.");
-    assert_eq!(find(&s, "A B").unwrap().charts[0].notes.len(), 3);
+    assert_eq!(s.take(&[psych], &mut |_| {}).unwrap(), "Added 2 songs, 5 charts.");
+    assert_eq!(
+        find(&s, "A B").unwrap().charts.iter().map(|c| c.notes.len()).max(),
+        Some(3)
+    );
     assert!(find(&s, "Zipped Song").is_some());
     let both = d.join("both");
     sounds(&both.join("mod/songs/x"), &[]);
@@ -200,7 +213,26 @@ fn mods_of_every_engine() {
           [Difficulty]\nCircleSize:4\n[TimingPoints]\n0,500,4,0,0,0,1,0\n[HitObjects]\n64,192,500,1,0,0:0:0:0:\n",
     );
     let mut s = fresh(&d.join("two"));
-    assert_eq!(s.take(&[both], &mut |_| {}).unwrap(), "Added 2 songs, 2 charts.");
+    assert_eq!(s.take(&[both], &mut |_| {}).unwrap(), "Added 2 songs, 3 charts.");
+
+    // a song that was added when only your side was: the enemy joins it
+    let kade = m.join("Kade");
+    let file = kade.join("assets/data/test-song/test-song-hard.json");
+    let full = std::fs::read(&file).unwrap();
+    put(
+        &file,
+        old("", "[0,0,0],[500,3,0]")
+            .replace("[2500,1,0]", "")
+            .replace("250],", "250]")
+            .as_bytes(),
+    );
+    let mut s = fresh(&d.join("later"));
+    assert_eq!(s.take(&[kade.clone()], &mut |_| {}).unwrap(), "Added 1 song, 1 chart.");
+    put(&file, &full);
+    assert_eq!(s.take(&[kade], &mut |_| {}).unwrap(), "Added 1 chart.");
+    let one = find(&s, "Test Song").unwrap();
+    let names: Vec<_> = one.charts.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Hard", "Hard (enemy)"]);
 
     // the engines themselves, when they are around: the same song is the same in all of them
     let Ok(real) = std::env::var("FK_FNF") else { return };

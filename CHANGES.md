@@ -1,3 +1,6 @@
+## 1.0.35
+Songs from Friday Night Funkin' mods have the enemy's charts too. Add a mod again to get them for songs you have.
+
 ## 1.0.34
 Songs from Friday Night Funkin' mods can be added: Codename, Psych, Kade and the base game.
 
