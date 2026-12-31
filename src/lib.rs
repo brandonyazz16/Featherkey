@@ -1,12 +1,10 @@
 #![recursion_limit = "512"]
-pub mod addon;
 pub mod app;
 
 pub mod art;
 
 pub mod audio;
 
-pub mod cast;
 pub mod chart;
 pub mod clip;
 

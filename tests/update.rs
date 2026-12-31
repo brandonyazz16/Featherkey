@@ -36,20 +36,6 @@ fn updates() {
     let skipped = [("v1.1.0", ""), ("v1.0.99", "Fix [Security]")];
     assert!(read(&skipped, "1.0.9").unwrap().must && !read(&skipped, "1.0.99").unwrap().must);
 
-    // the add-on of this version, or the last one before it
-    let with = |tag: &str| {
-        let file = format!(
-            r#"{{"name":"{}","browser_download_url":"https://github.com/{tag}","digest":"sha256:CD"}},{{"name":"a.txt"}}"#,
-            featherkey::addon::NAME
-        );
-        answer(tag, "").replace(r#"{"name":"a.txt"}"#, &file)
-    };
-    let all = format!("[{},{},{}]", with("v1.0.8"), answer("v1.0.9", ""), with("v1.0.10"));
-    let of = |own: &str| update::addon_for(all.as_bytes(), own).map(|x| x.0);
-    assert_eq!(of("1.0.9").as_deref(), Some("https://github.com/v1.0.8"));
-    assert_eq!(of("1.0.10").as_deref(), Some("https://github.com/v1.0.10"));
-    assert!(of("1.0.7").is_none());
-
     let dir = std::env::temp_dir().join("fk-update");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

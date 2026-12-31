@@ -103,8 +103,6 @@ enum News {
     Fast(u64, f64, Pcm),
     Peek(String, Look, Box<skin::Ready>),
     Art(String, [Option<skin::Image>; 2]),
-    /// Who sings in this run.
-    Duo(u32, crate::cast::Stage, Vec<(usize, skin::Image)>),
     Rated(Box<crate::player::Player>),
     Update(crate::update::Found),
     Worth(f64, Option<f32>),
@@ -113,8 +111,6 @@ enum News {
     /// The answer to "Check for updates".
     Checked(Result<Option<crate::update::Found>, String>),
     Updated(Result<PathBuf, String>),
-    /// How getting the add-on for FNF mods went.
-    Addon(Result<(), String>),
     Made(u64, Result<(Box<skin::Ready>, Look), String>),
     Forged(Result<(String, String), String>),
 }
@@ -215,12 +211,6 @@ struct Core {
     song: usize,
     rows: Arc<Vec<Row>>,
     facts: Facts,
-    /// Who sings in this run, and their pictures: the first and how many.
-    duo: Option<(crate::cast::Stage, (u32, u32))>,
-    new_duo: Option<(crate::cast::Stage, Vec<(usize, skin::Image)>)>,
-    /// A new run started, so the ones before can go.
-    duo_old: bool,
-    duo_coming: bool,
     /// The last big number, and the chart it is of.
     big: Option<((usize, usize), (&'static str, String))>,
     shown: Vec<usize>,
@@ -335,8 +325,6 @@ struct Core {
     box_text: String,
     /// How "Check for updates" went.
     checked: String,
-    /// The add-on for FNF mods is being downloaded.
-    getting: bool,
     /// When a log was copied.
     copied: Option<Instant>,
     /// What the run on the end screen is worth, and when it was played.
@@ -501,10 +489,6 @@ impl Core {
             song,
             rows: Arc::default(),
             facts: Facts::default(),
-            duo: None,
-            new_duo: None,
-            duo_old: false,
-            duo_coming: false,
             big: None,
             shown: vec![],
             pos: 0.,
@@ -615,7 +599,6 @@ impl Core {
             },
             box_text: String::new(),
             checked: String::new(),
-            getting: false,
             copied: None,
             worth: (0., None),
             osu_terms: None,
@@ -1516,21 +1499,6 @@ impl Core {
     /// Puts on the skin and layout for the picked chart. The pictures load beside the game.
     /// Shows the pictures of the song you are on. They load beside the game, once you stop on a song.
     fn hang(&mut self, p: &mut Pen) {
-        // nothing stays loaded in the menu
-        if !matches!(self.scene, Scene::Play | Scene::Pause) || self.duo_old {
-            self.duo_old = false;
-            if let Some((_, (from, n))) = self.duo.take() {
-                p.drop_pictures(from, n)
-            }
-        }
-        if let Some((mut d, l)) = self.new_duo.take() {
-            let at = d.put(p, l);
-            self.duo = Some((d, at));
-            self.duo_coming = false
-        }
-        if let (Some((d, _)), Some(r)) = (&mut self.duo, &self.run) {
-            d.follow(r)
-        }
         if let Some((id, l)) = self.new_art.take() {
             if id == self.art_of {
                 for o in [self.back.take(), self.card.take()].into_iter().flatten() {
@@ -1686,46 +1654,6 @@ impl Core {
     }
 
     /// Starts the chart, or the replay when there is one.
-    /// Gets a song from a Friday Night Funkin' mod ready to look like it does there, beside the game.
-    fn call_singers(&mut self, pick: usize) {
-        self.duo_old = true;
-        self.new_duo = None;
-        self.duo_coming = false;
-        let st = self.st();
-        let s = &st.songs[self.song];
-        // these change how notes are drawn, which only our own lanes can do
-        let m = self.run.as_ref().map_or(Mods::default(), |r| r.mods);
-        let odd = m.hidden || m.fadein || m.flash || m.mines || m.cover > 0;
-        if !st.settings.singers || odd || !crate::cast::is_theirs(&st.song_dir(&s.id)) {
-            return;
-        }
-        let l = crate::cast::find(&st.dir, &st.song_dir(&s.id));
-        let (you, other) = crate::cast::other_of(s, pick);
-        // the other side plays itself
-        let other = other.map(|i| {
-            let set = &st.settings;
-            let rate = self.run.as_ref().map_or(1., |r| r.rate);
-            let none = Extras::default();
-            Run::new(s, &s.charts[i], true, rate, set.judge, false, Mods::default(), 0, &none)
-        });
-        self.duo_coming = true;
-        let (run, tx) = (self.tries, self.news.0.clone());
-        std::thread::spawn(move || {
-            let mut images = vec![];
-            let mut singers = [None, None];
-            for (i, p) in l[..2].iter().enumerate() {
-                if let Some((s, image)) = p.as_ref().and_then(|p| crate::cast::load(p)) {
-                    singers[i] = Some(s);
-                    images.push((i, image))
-                }
-            }
-            if let Some(i) = l[2].as_ref().and_then(|p| crate::cast::load_arrows(p)) {
-                images.push((2, i))
-            }
-            let _ = tx.send(News::Duo(run, crate::cast::Stage::new(singers, you, other), images));
-        });
-    }
-
     fn launch(&mut self, auto: bool) {
         if self.pcm.is_none() {
             // the song still loads
@@ -1776,7 +1704,6 @@ impl Core {
         while self.input.keys.try_recv().is_ok() {}
         self.scene = Scene::Play;
         self.tries += 1;
-        self.call_singers(pick);
         self.popup = Popup::None;
         self.preview = false;
         self.meter = Meter::default();
@@ -2470,7 +2397,7 @@ impl Core {
                     .add_filter(
                         "Songs, skins and backups",
                         &[
-                            "osz", "qp", "osk", "qs", "zip", "smzip", "fnfc", "7z", "osu", "qua", "sm", "ssc",
+                            "osz", "qp", "osk", "qs", "zip", "smzip", "7z", "osu", "qua", "sm", "ssc",
                         ],
                     )
                     .pick_files()
@@ -2713,8 +2640,6 @@ impl Core {
                 News::Made(j, r) => self.made = Some((j, r)),
                 News::Forged(r) => self.forged(r),
                 News::Art(id, l) => self.new_art = Some((id, l)),
-                News::Duo(run, d, l) if run == self.tries => self.new_duo = Some((d, l)),
-                News::Duo(..) => {}
                 News::Peek(k, l, r) => self.peeked.push((k, l, r)),
                 News::Fast(j, r, p) => {
                     if self.fast_job == Some((j, r)) {
@@ -2790,14 +2715,6 @@ impl Core {
                     if let Some(new) = &mut self.update {
                         new.state = Fetch::Failed(e)
                     }
-                }
-                News::Addon(r) => {
-                    self.getting = false;
-                    let said = match r {
-                        Ok(_) => "Got it. Drop an FNF mod in here.".into(),
-                        Err(e) => e,
-                    };
-                    self.toast = Some((said, Instant::now()))
                 }
                 News::Say(m) => self.busy = m,
                 News::Picked(p) => self.take_files(p),
@@ -2947,64 +2864,27 @@ impl Core {
                 b.cover(p, 0., 0., w, h, set.back_play as f32 / 100.)
             }
         }
-        let plain = self.duo.is_none() && !self.duo_coming;
-        if let Some((d, _)) = &self.duo {
-            let bare = self.back.is_none() || set.back_play == 0;
-            d.draw_back(p, r, bare, w, h);
-            // your own skin for both, if there are none of their arrows
-            let k = r.lanes.len();
-            let skin = self.ready.as_ref().map(|x| &*x.0);
-            let kind = skin.filter(|s| s.key_count == k).map(|s| s.setup.kind);
-            let mut look = set.look.clone();
-            look.lane_solid = 0.;
-            let wide = field::geo(&look, k, kind, w, h).lane_width * k as f32;
-            look.lane *= (w * 0.46 / wide).min(1.);
-            let own = |p: &mut Pen, run: &Run, mid: f32| {
-                let look = Look { x: mid, ..look.clone() };
-                let f = field::Frame {
-                    run,
-                    look: &look,
-                    skin,
-                    even: set.even_holds,
-                    line_up: set.line_up,
-                    speed: set.speed,
-                    mine: set.mine,
-                    hitboxes: false,
-                    note_shape: self.art,
-                    keys: None,
-                    mini: true,
-                    edit: false,
-                    game: None,
-                    boxes: None,
-                };
-                field::draw(p, &f, w, h)
-            };
-            d.draw_notes(p, r, look.upscroll, set.speed, (w, h), own);
-            d.draw_board(p, r, look.upscroll, w, h)
-        }
-        if plain {
-            field::draw(
-                p,
-                &field::Frame {
-                    run: r,
-                    look: &set.look,
-                    skin: self.ready.as_ref().map(|x| &*x.0),
-                    even: set.even_holds,
-                    line_up: set.line_up,
-                    speed: set.speed,
-                    mine: set.mine,
-                    hitboxes: set.boxes,
-                    note_shape: self.art,
-                    keys: set.keys.get(&r.lanes.len()).map(|x| x.as_slice()),
-                    mini: false,
-                    edit: false,
-                    game: None,
-                    boxes: None,
-                },
-                w,
-                h,
-            );
-        }
+        field::draw(
+            p,
+            &field::Frame {
+                run: r,
+                look: &set.look,
+                skin: self.ready.as_ref().map(|x| &*x.0),
+                even: set.even_holds,
+                line_up: set.line_up,
+                speed: set.speed,
+                mine: set.mine,
+                hitboxes: set.boxes,
+                note_shape: self.art,
+                keys: set.keys.get(&r.lanes.len()).map(|x| x.as_slice()),
+                mini: false,
+                edit: false,
+                game: None,
+                boxes: None,
+            },
+            w,
+            h,
+        );
         if let Some(t) = self.speed_at {
             let a = (1.2 - t.elapsed().as_secs_f32()) * 4.;
             if a > 0. {
@@ -4773,47 +4653,7 @@ impl Core {
                             self.set().back_wide = !s.back_wide;
                             self.save()
                         }
-                        // only there for those who have the add-on, or songs from when they did
-                        if !s.singers && !crate::addon::is_there() {
-                            let t = if self.getting {
-                                "Getting it"
-                            } else {
-                                "Get the FNF add-on"
-                            };
-                            if self.ui.button(p, x2, yy + 2. + dn(60.), cw, 42., t, false) && !self.getting {
-                                self.getting = true;
-                                let tx = self.news.0.clone();
-                                std::thread::spawn(move || {
-                                    let _ = tx.send(News::Addon(crate::update::get_addon()));
-                                });
-                            }
-                        } else if self.ui.toggle(
-                            p,
-                            x2,
-                            yy + dn(60.),
-                            cw,
-                            "FNF look",
-                            "Songs from FNF mods look like they do there",
-                            s.singers,
-                        ) {
-                            self.set().singers = !s.singers;
-                            self.save()
-                        }
-                        yy += 60. + dn(60.);
-                        if crate::addon::is_there() {
-                            if self.ui.button(p, ix, yy + 2., cw, 42., "Remove the FNF add-on", false) {
-                                let said = match crate::addon::remove() {
-                                    Ok(_) => {
-                                        self.set().singers = false;
-                                        self.save();
-                                        "Removed. Your FNF songs are still here.".into()
-                                    }
-                                    Err(e) => format!("Could not remove it: {e}"),
-                                };
-                                self.toast = Some((said, Instant::now()))
-                            }
-                            yy += 60.
-                        }
+                        yy += 60.;
                         if u.skinned {
                             if self.ui.toggle(
                                 p,

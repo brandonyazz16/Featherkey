@@ -150,17 +150,9 @@ pub fn stretch(s: &Pcm, rate: f64) -> Pcm {
     Pcm { rate: s.rate, data: o }
 }
 
+/// Some songs from versions 1.0.34 to 1.0.38 are kept as a few sounds that play at the same time: how long each is, then
+/// the sound itself. Nothing makes these anymore, but whoever has one can still play it.
 const MIX: &[u8] = b"FKMIX1";
-
-/// Sound files that play at the same time, kept as they are in one file: how long each is, then the sound itself.
-pub fn together(l: &[Vec<u8>]) -> Vec<u8> {
-    let mut o = MIX.to_vec();
-    for b in l {
-        o.extend((b.len() as u64).to_le_bytes());
-        o.extend(b)
-    }
-    o
-}
 
 pub fn is_mix(b: &[u8]) -> bool {
     b.starts_with(MIX)

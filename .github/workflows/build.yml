@@ -22,9 +22,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Test
-        run: cargo test --release --locked --workspace
+        run: cargo test --release --locked
       - name: Build
-        run: cargo build --release --locked --workspace
+        run: cargo build --release --locked
       - name: Start it once
         run: |
           mkdir -p shots home
@@ -76,12 +76,6 @@ jobs:
           name: Featherkey-Windows
           path: out
           if-no-files-found: error
-      # the add-on, as the plain file it is. It goes into the release next to the zip
-      - uses: actions/upload-artifact@v7
-        with:
-          path: target/release/Featherkey-FNF.exe
-          archive: false
-          if-no-files-found: error
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -90,4 +84,4 @@ jobs:
         run: |
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 && exit 0
           (cd out && 7z a -tzip -mx=7 Featherkey-Windows.zip Featherkey > /dev/null)
-          gh release create "$GITHUB_REF_NAME" out/Featherkey-Windows.zip target/release/Featherkey-FNF.exe --title "Featherkey ${GITHUB_REF_NAME#v}" --notes "Unzip it and run Featherkey.exe."
+          gh release create "$GITHUB_REF_NAME" out/Featherkey-Windows.zip --title "Featherkey ${GITHUB_REF_NAME#v}" --notes "Unzip it and run Featherkey.exe."

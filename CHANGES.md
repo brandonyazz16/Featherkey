@@ -1,3 +1,6 @@
+## 1.0.40
+Friday Night Funkin' mods are no longer supported. Songs you already added from them still work.
+
 ## 1.0.39
 Friday Night Funkin' mods are read by an add-on now, which you only get if you want it: Settings, Customize.
 

@@ -78,3 +78,31 @@ fn stretch_keeps_the_pitch() {
         }
     }
 }
+
+/// Songs from 1.0.34 to 1.0.38 can be a few sounds in one file.
+#[test]
+fn old_songs_with_parts() {
+    let sound = |level: i16, seconds: u32| {
+        let n = 16000 * seconds;
+        let mut o = b"RIFF".to_vec();
+        o.extend((n + 36).to_le_bytes());
+        o.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        o.extend(8000u32.to_le_bytes());
+        o.extend(16000u32.to_le_bytes());
+        o.extend(b"\x02\0\x10\0data");
+        o.extend(n.to_le_bytes());
+        (0..n / 2).for_each(|_| o.extend(level.to_le_bytes()));
+        o
+    };
+    let mut file = b"FKMIX1".to_vec();
+    for part in [sound(8000, 3), sound(4000, 2)] {
+        file.extend((part.len() as u64).to_le_bytes());
+        file.extend(part)
+    }
+    let p = featherkey::audio::decode(file.clone()).unwrap();
+    assert!((p.seconds() - 3.).abs() < 0.01);
+    let at = |i: usize| (p.data[i][0] * 32768.).round() as i32;
+    assert_eq!([at(100), at(p.data.len() - 100)], [12000, 8000]);
+    // other games get an ordinary sound
+    assert!(featherkey::export::wav(file).unwrap().starts_with(b"RIFF"));
+}
