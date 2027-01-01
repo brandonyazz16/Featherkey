@@ -198,6 +198,9 @@ struct Core {
     next: Instant,
     meter: Meter,
     perf: Perf,
+    played: crate::played::Played,
+    /// The timer you set: its minutes, and when they are over.
+    timer: Option<(f64, Instant)>,
     parts: Parts,
     /// Counts the songs started, so each has its own report.
     tries: u32,
@@ -477,6 +480,8 @@ impl Core {
             next: now,
             meter: Meter::default(),
             perf: Perf::default(),
+            played: Default::default(),
+            timer: None,
             parts: Parts::default(),
             tries: 0,
             codes: vec![],
@@ -1847,6 +1852,7 @@ impl Core {
         let new = if r.auto {
             false
         } else {
+            self.played.song();
             self.store.as_mut().unwrap().finish(s, c, &rec)
         };
         self.result = Some((rec, new, r.auto));
@@ -1997,6 +2003,53 @@ impl Core {
             if let Some(writing) = self.perf.close(self.perf_file()) {
                 let _ = writing.join();
             }
+        }
+    }
+
+    fn played_file(&self) -> PathBuf {
+        self.st().dir.join("played.txt")
+    }
+
+    /// Writes down how long you played, and waits until that is done.
+    fn end_played(&mut self) {
+        if self.store.as_ref().map_or(false, |s| s.settings.play_time) {
+            let f = self.played_file();
+            self.played.save(f, perf::today());
+            self.played.wait()
+        }
+    }
+
+    fn count_time(&mut self, now: Instant) {
+        if !self.cfg().play_time {
+            // whatever you do before turning it on isn't counted
+            self.played = Default::default();
+            return;
+        }
+        if !self.focused {
+            return self.played.away();
+        }
+        let mine = self.run.as_ref().map_or(false, |r| !r.auto && !r.replay);
+        self.played.tick(now, self.scene == Scene::Play && mine);
+        // never during a song
+        if !matches!(self.scene, Scene::Play | Scene::Pause) && self.played.due(now) {
+            let f = self.played_file();
+            self.played.save(f, perf::today())
+        }
+    }
+
+    /// Where it says that the timer is over: in every screen but a song, until you click it.
+    fn time_up(&self, w: f32, h: f32) -> Option<(f32, f32, f32, f32)> {
+        if !self.timer.map_or(false, |t| t.1 <= Instant::now()) {
+            return None;
+        }
+        let (tw, th) = (200., 40.);
+        match self.scene {
+            // next to the settings when they are open
+            Scene::Menu => Some((w * 0.524 - tw - 12., 8., tw, th)),
+            Scene::Done => Some((w - tw - 24., 14., tw, th)),
+            Scene::Edit => Some(((w - tw) / 2., h - th - 24., tw, th)),
+            Scene::Compose => Some((w - tw - 70., 14., tw, th)),
+            _ => None,
         }
     }
 
@@ -2785,6 +2838,7 @@ impl Core {
         if self.store.is_none() {
             return;
         }
+        self.count_time(now);
         if !self.dropped.is_empty() {
             let l = std::mem::take(&mut self.dropped);
             self.take_files(l);
@@ -2806,6 +2860,14 @@ impl Core {
             u.wheel = 0.;
             o
         });
+        if let Some((x, y, tw, th)) = self.time_up(p.width(), p.height()) {
+            // before anything else, so what is under it isn't clicked too
+            if self.ui.click(x, y, tw, th) {
+                self.timer = None;
+                self.ui.pressed = false;
+                self.ui.released = false
+            }
+        }
         let had = self.context_menu.is_some();
         if self.scene == Scene::Play {
             self.tick_play(Instant::now())
@@ -2822,6 +2884,10 @@ impl Core {
         }
         if matches!(self.scene, Scene::Menu | Scene::Edit | Scene::Done) {
             self.notes_on_top(p)
+        }
+        if let Some((x, y, tw, th)) = self.time_up(p.width(), p.height()) {
+            p.round(x, y, tw, th, 8., WHITE);
+            p.text("Time is up", x + tw / 2., y + th / 2., 17., true, BLACK, Align::Center)
         }
         self.peek_card(p);
         if let Some((x, y, a, b, c)) = away {
@@ -4495,7 +4561,44 @@ impl Core {
                             self.set().osu_acc = n == 0;
                             self.save()
                         }
-                        yy += 76. + sub
+                        yy += 76. + sub;
+                        let left = self.timer.map(|t| t.1.saturating_duration_since(Instant::now()));
+                        let t = match left {
+                            Some(t) => format!("{} left", crate::played::hours(t.as_secs_f64().ceil())),
+                            None => "Off".into(),
+                        };
+                        let of = self.timer.map_or(0., |t| t.0);
+                        if let Some(n) = self.ui.slider(p, 40, ix, yy, cw, "Timer", &t, of, (0., 180., 5.)) {
+                            self.timer = (n > 0.).then(|| (n, Instant::now() + Duration::from_secs_f64(n * 60.)))
+                        }
+                        if self.ui.toggle(
+                            p,
+                            x2,
+                            yy + dn(62.),
+                            cw,
+                            "Log play time",
+                            "How long you played each day",
+                            s.play_time,
+                        ) {
+                            self.end_played();
+                            self.set().play_time = !s.play_time;
+                            self.save()
+                        }
+                        yy += 62. + dn(62.);
+                        if s.play_time {
+                            if self.ui.button(p, ix, yy, iw, 42., "Play time log", false) {
+                                self.end_played();
+                                let t = std::fs::read_to_string(self.played_file()).unwrap_or_default();
+                                let l = crate::played::show(&t);
+                                self.log = Some((
+                                    "Play time log".into(),
+                                    if l.is_empty() { vec!["Nothing yet.".into()] } else { l },
+                                ));
+                                self.scroll_to = 0.;
+                                self.scroll = 0.
+                            }
+                            yy += 58.
+                        }
                     }
                     1 => {
                         if self.ui.button(p, ix, yy, iw, 46., "Open the editor", true) {
@@ -5373,8 +5476,14 @@ impl Core {
                     return;
                 }
                 ("shot", f) => self.shot = Some((0, f.into())),
+                // the timer, in seconds
+                ("timer", n) => {
+                    let s = n.parse().unwrap_or(0.);
+                    self.timer = Some((s / 60., Instant::now() + Duration::from_secs_f64(s)))
+                }
                 ("quit", _) => {
                     self.end_log();
+                    self.end_played();
                     std::process::exit(0)
                 }
                 _ => {}
@@ -5859,6 +5968,7 @@ impl App {
         };
         if c.minimized {
             c.perf.skip();
+            c.played.away();
             std::thread::sleep(Duration::from_millis(30));
             c.news();
             return;
@@ -6167,7 +6277,8 @@ impl ApplicationHandler for App {
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
         if let Some(c) = &mut self.core {
-            c.end_log()
+            c.end_log();
+            c.end_played()
         }
     }
 }

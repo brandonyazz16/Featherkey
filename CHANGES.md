@@ -1,3 +1,7 @@
+## 1.0.41
+A timer that tells you when time is up, but never during a song: Settings, Gameplay.
+A log of how long you played each day. Off by default: Settings, Gameplay.
+
 ## 1.0.40
 Friday Night Funkin' mods are no longer supported. Songs you already added from them still work.
 

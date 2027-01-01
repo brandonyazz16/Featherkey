@@ -332,6 +332,16 @@ pub fn date() -> String {
     String::new()
 }
 
+/// Only the day.
+pub fn today() -> String {
+    date()
+        .split(' ')
+        .next()
+        .filter(|d| !d.is_empty())
+        .unwrap_or("today")
+        .into()
+}
+
 /// Times the graphics card itself, when it can do that.
 pub struct Watch {
     set: wgpu::QuerySet,

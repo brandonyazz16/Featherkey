@@ -376,6 +376,8 @@ pub struct Settings {
     pub boxes: bool,
     /// Writes performance.txt.
     pub perf: bool,
+    /// Writes played.txt.
+    pub play_time: bool,
     pub keep_pitch: bool,
     pub no_win: bool,
     pub osu_acc: bool,
@@ -432,6 +434,7 @@ impl Default for Settings {
             mine: 0,
             boxes: false,
             perf: false,
+            play_time: false,
             etterna: false,
             keep_pitch: false,
             no_win: false,
@@ -510,6 +513,7 @@ impl Settings {
         s.line_up = v["fit"].as_bool().unwrap_or(s.line_up);
         s.boxes = v["boxes"].as_bool().unwrap_or(s.boxes);
         s.perf = v["perf"].as_bool().unwrap_or(s.perf);
+        s.play_time = v["playTime"].as_bool().unwrap_or(s.play_time);
         s.keep_pitch = v["keepPitch"].as_bool().unwrap_or(s.keep_pitch);
         s.osu_acc = v["accuracy"].as_str().map_or(s.osu_acc, |x| x == "osu");
         s.no_win = v["blockWindowsKey"].as_bool().unwrap_or(s.no_win);
@@ -681,7 +685,7 @@ impl Settings {
         Self::note_look(&mut looks, self);
         o.remove("ui");
         let d = &self.video;
-        let add = json!({ "speed": self.speed, "rate": self.rate, "judge": self.judge, "rel": self.timed_releases, "offset": self.offset, "vol": self.volume, "menuSong": self.menu_song, "backTitle": self.back_menu, "backWide": self.back_wide, "backPlay": self.back_play, "keys": self.keys.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(), "mods": m, "looks": looks, "skin": self.skin, "even": self.even_holds, "fit": self.line_up, "boxes": self.boxes, "perf": self.perf, "keepPitch": self.keep_pitch, "blockWindowsKey": self.no_win, "panelWide": self.panel.0, "panelLeft": self.panel.1, "showJudges": self.show_judges, "updates": self.updates, "notNow": self.not_now, "accuracy": if self.osu_acc { "osu" } else { "etterna" }, "bestOsu": self.best_osu, "difficulty": if self.etterna { "etterna" } else { "osu" }, "mine": MINES[self.mine].0, "star": self.starred, "pin": self.pinned, "folders": self.folders, "where": self.folder_of, "together": self.together, "open": self.open, "song": self.song, "pick": self.pick, "best": self.best,
+        let add = json!({ "speed": self.speed, "rate": self.rate, "judge": self.judge, "rel": self.timed_releases, "offset": self.offset, "vol": self.volume, "menuSong": self.menu_song, "backTitle": self.back_menu, "backWide": self.back_wide, "backPlay": self.back_play, "keys": self.keys.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(), "mods": m, "looks": looks, "skin": self.skin, "even": self.even_holds, "fit": self.line_up, "boxes": self.boxes, "perf": self.perf, "playTime": self.play_time, "keepPitch": self.keep_pitch, "blockWindowsKey": self.no_win, "panelWide": self.panel.0, "panelLeft": self.panel.1, "showJudges": self.show_judges, "updates": self.updates, "notNow": self.not_now, "accuracy": if self.osu_acc { "osu" } else { "etterna" }, "bestOsu": self.best_osu, "difficulty": if self.etterna { "etterna" } else { "osu" }, "mine": MINES[self.mine].0, "star": self.starred, "pin": self.pinned, "folders": self.folders, "where": self.folder_of, "together": self.together, "open": self.open, "song": self.song, "pick": self.pick, "best": self.best,
             "video": { "screen": match d.screen { Screen::Windowed => "windowed", Screen::Borderless => "borderless", Screen::Fullscreen => "fullscreen" }, "monitor": d.monitor, "mode": d.mode, "vsync": d.sync == Sync::VSync, "cap": d.cap, "menuCap": d.menu_cap, "zoom": d.zoom, "fps": d.fps, "vulkan": d.vulkan } });
         for (k, v) in add.as_object().unwrap() {
             o.insert(k.clone(), v.clone());
