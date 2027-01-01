@@ -39,6 +39,7 @@ Featherkey is made for Windows. It also starts on Linux, but that is only used f
 | `src/art.rs` | Song backgrounds and banners |
 | `src/played.rs` | The log of how long you played |
 | `src/player.rs` | Your rating, from your runs |
+| `src/progress.rs` | The graph of your rating |
 | `src/update.rs` | Finds new versions and installs them |
 | `src/msd.rs` | Etterna's difficulty rating |
 | `src/rating.rs` | osu! star rating |

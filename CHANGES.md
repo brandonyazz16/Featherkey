@@ -1,3 +1,6 @@
+## 1.0.42
+Click your rating at the top to see how it went, what every run was worth, and the charts it comes from.
+
 ## 1.0.41
 A timer that tells you when time is up, but never during a song: Settings, Gameplay.
 A log of how long you played each day. Off by default: Settings, Gameplay.

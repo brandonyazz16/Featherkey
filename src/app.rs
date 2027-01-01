@@ -31,6 +31,8 @@ mod edit;
 mod make;
 #[path = "peek.rs"]
 mod peek;
+#[path = "progress.rs"]
+mod progress;
 #[path = "scores.rs"]
 mod scores;
 #[path = "song.rs"]
@@ -74,6 +76,7 @@ enum Popup {
     Forge,
     Update,
     Quit,
+    Progress,
 }
 
 /// A new version, and how getting it goes.
@@ -104,6 +107,8 @@ enum News {
     Peek(String, Look, Box<skin::Ready>),
     Art(String, [Option<skin::Image>; 2]),
     Rated(Box<crate::player::Player>),
+    /// How your rating went, for these runs.
+    Path(Arc<Vec<crate::player::Mark>>, Vec<crate::player::Step>),
     Update(crate::update::Found),
     Worth(f64, Option<f32>),
     Hard(String, f64),
@@ -235,6 +240,9 @@ struct Core {
     paused: f64,
     result: Option<(Record, bool, bool)>,
     scores: scores::Scores,
+    progress: progress::Progress,
+    /// How wide your rating at the top is.
+    bar_wide: f32,
     /// The game a skin was last exported for.
     last_game: crate::forge::To,
     /// The mouse shows that something can be pulled wider.
@@ -516,6 +524,8 @@ impl Core {
             paused: 0.,
             result: None,
             scores: Default::default(),
+            progress: Default::default(),
+            bar_wide: 0.,
             last_game: crate::forge::To::Osu,
             pulling: false,
             player: Default::default(),
@@ -2723,6 +2733,7 @@ impl Core {
                     self.player = *player;
                     self.rating = false
                 }
+                News::Path(of, path) => self.got_path(of, path),
                 News::Update(found) => {
                     if found.must || self.cfg().not_now != found.version {
                         self.update = Some(NewVersion {
@@ -3271,6 +3282,7 @@ impl Core {
             Popup::Forge => self.forge_box(p),
             Popup::Update => self.update_box(p),
             Popup::Quit => self.quit_box(p),
+            Popup::Progress => self.progress_box(p, dt),
         }
     }
 
@@ -5432,6 +5444,7 @@ impl Core {
                     self.export_to(id, game)
                 }
                 ("filter", _) => self.popup = Popup::Filter,
+                ("progress", _) => self.open_progress(),
                 ("more", _) => self.open_ctx(context::Ctx::More(self.song, self.pick()), 600., 300.),
                 ("compose", _) => {
                     let c = self.pick();

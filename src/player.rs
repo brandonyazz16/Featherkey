@@ -8,7 +8,7 @@ use crate::{
     store::{Record, Store},
 };
 use serde_json::{json, Value};
-use std::{cmp::Ordering, collections::HashMap, fs, path::PathBuf};
+use std::{cmp::Ordering, collections::HashMap, fs, path::PathBuf, sync::Arc};
 
 /// The skills, in the order of the numbers. The first is all of them together.
 pub const SKILLS: [&str; 8] = [
@@ -27,10 +27,97 @@ pub struct Player {
     pub skills: [f32; 8],
     /// What every run that counts is worth, by its file.
     pub runs: HashMap<String, f32>,
+    /// The same runs with all their ratings, oldest first.
+    pub marks: Arc<Vec<Mark>>,
     /// How many osu! stars you can do, by key count.
     pub stars: HashMap<usize, f64>,
     /// The stars of the charts you did, so they aren't worked out every time.
     pub known: HashMap<String, f64>,
+}
+
+/// A run that has a rating.
+#[derive(Clone, Debug)]
+pub struct Mark {
+    pub file: String,
+    pub at: f64,
+    /// Which chart, as a number that only means something among the others.
+    pub chart: usize,
+    pub rate: f64,
+    pub score: f64,
+    pub skills: [f32; 8],
+}
+
+/// Your rating after a run.
+#[derive(Clone, Copy, Debug)]
+pub struct Step {
+    pub run: usize,
+    pub skills: [f32; 8],
+}
+
+/// The runs that count so far: the best score for each chart and speed, and of those the best two speeds of a chart.
+#[derive(Default)]
+struct Best {
+    of: HashMap<usize, Vec<(u64, usize)>>,
+}
+
+impl Best {
+    /// Whether that run is a new best.
+    fn add(&mut self, marks: &[Mark], i: usize) -> bool {
+        let m = &marks[i];
+        let rate = (m.rate * 100.).round() as u64;
+        let l = self.of.entry(m.chart).or_default();
+        match l.iter_mut().find(|x| x.0 == rate) {
+            Some(x) if marks[x.1].score >= m.score => return false,
+            Some(x) => x.1 = i,
+            None => l.push((rate, i)),
+        }
+        true
+    }
+
+    fn all(&self, marks: &[Mark]) -> Vec<usize> {
+        let hard = |i: usize| marks[i].skills[0];
+        let mut o = vec![];
+        for l in self.of.values() {
+            let mut l: Vec<usize> = l.iter().map(|x| x.1).collect();
+            l.sort_by(|a, b| hard(*b).partial_cmp(&hard(*a)).unwrap_or(Ordering::Equal));
+            o.extend(l.into_iter().take(2))
+        }
+        o
+    }
+
+    fn rating(&self, marks: &[Mark]) -> [f32; 8] {
+        let l: Vec<[f32; 8]> = self.all(marks).into_iter().map(|i| marks[i].skills).collect();
+        msd::player(&l)
+    }
+}
+
+/// The runs your rating is made of, the best in a skill first.
+pub fn best(marks: &[Mark], skill: usize) -> Vec<usize> {
+    let mut b = Best::default();
+    (0..marks.len()).for_each(|i| {
+        b.add(marks, i);
+    });
+    let mut l = b.all(marks);
+    l.sort_by(|a, b| marks[*b].skills[skill].total_cmp(&marks[*a].skills[skill]));
+    l
+}
+
+/// How your rating went, run by run. With a lot of runs not every one of them is looked at, but the last always is.
+pub fn path(marks: &[Mark]) -> Vec<Step> {
+    let every = marks.len().div_ceil(400).max(1);
+    let mut b = Best::default();
+    let (mut o, mut new) = (vec![], false);
+    for i in 0..marks.len() {
+        new |= b.add(marks, i);
+        if new && (i % every == 0 || i + 1 == marks.len()) {
+            new = false;
+            o.push(Step {
+                run: i,
+                skills: b.rating(marks),
+            })
+        }
+    }
+    o
 }
 
 /// Everything needed to work it out beside the game.
@@ -171,8 +258,7 @@ impl Work {
         let file = self.dir.join("ratings.txt");
         let mut known = read(&fs::read_to_string(&file).unwrap_or_default());
         let mut new = false;
-        // the best score for each chart and speed
-        let mut best: HashMap<(usize, u64), (f64, [f32; 8])> = HashMap::new();
+        let mut marks = vec![];
         let mut player = Player::default();
         for (line, chart) in &self.runs {
             let notes = &self.charts[*chart];
@@ -210,30 +296,27 @@ impl Work {
                 continue;
             }
             player.runs.insert(line.file.clone(), rated.skills[0]);
-            let top = best
-                .entry((*chart, (line.rate * 100.).round() as u64))
-                .or_insert((0., [0.; 8]));
-            if rated.score > top.0 {
-                *top = (rated.score, rated.skills)
-            }
+            marks.push(Mark {
+                file: line.file.clone(),
+                at: line.at,
+                chart: *chart,
+                rate: line.rate,
+                score: rated.score,
+                skills: rated.skills,
+            })
         }
         if new {
             let text: String = known.iter().map(|(file, x)| write(file, x)).collect();
             let _ = crate::store::put(&file, text.as_bytes());
         }
-        // two speeds of a chart count, the best two
-        let mut of_chart: HashMap<usize, Vec<[f32; 8]>> = HashMap::new();
-        for ((chart, _), (_, skills)) in best {
-            of_chart.entry(chart).or_default().push(skills)
+        if !marks.is_empty() {
+            let mut best = Best::default();
+            (0..marks.len()).for_each(|i| {
+                best.add(&marks, i);
+            });
+            player.skills = best.rating(&marks)
         }
-        let mut all = vec![];
-        for mut l in of_chart.into_values() {
-            l.sort_by(|a, b| b[0].partial_cmp(&a[0]).unwrap_or(Ordering::Equal));
-            all.extend(l.into_iter().take(2))
-        }
-        if !all.is_empty() {
-            player.skills = msd::player(&all)
-        }
+        player.marks = Arc::new(marks);
         let mut stars: HashMap<usize, Vec<f64>> = HashMap::new();
         player.known = self.known;
         for x in self.done {

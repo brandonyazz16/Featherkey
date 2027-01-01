@@ -54,6 +54,13 @@ pub(super) struct Open {
     pub playable: bool,
 }
 
+impl Scores {
+    /// The list starts at its top again.
+    pub fn back_up(&mut self) {
+        (self.scroll, self.scroll_to) = (0., 0.)
+    }
+}
+
 impl Core {
     /// Works out your rating again when there are new runs or songs, beside the game.
     pub(super) fn rate_player(&mut self) {
@@ -78,6 +85,14 @@ impl Core {
         if skills[0] <= 0. {
             return;
         }
+        // all of it is one button, and opens what is behind the numbers
+        let wide = self.bar_wide;
+        if self.ui.over(x - 12., 6., wide, 44.) {
+            p.round(x - 12., 6., wide, 44., 6., grey(30))
+        }
+        if self.ui.click(x - 12., 6., wide, 44.) {
+            self.open_progress()
+        }
         let mut left = x;
         for (i, (name, value)) in SKILLS.iter().zip(skills).enumerate() {
             let name = if i == 0 { "Your rating" } else { name };
@@ -89,7 +104,8 @@ impl Core {
             }
             p.text(name, left, 17., 12., false, SOFT, Align::Left);
             p.text(&value, left, 37., size, i == 0, WHITE, Align::Left);
-            left += wide + if i == 0 { 26. } else { 16. }
+            left += wide + if i == 0 { 26. } else { 16. };
+            self.bar_wide = left - x + 8.
         }
     }
 
@@ -135,7 +151,7 @@ impl Core {
             }
             self.list_runs();
             let runs = std::mem::take(&mut self.scores.list.runs);
-            let clicked = self.bars(p, &runs, (x, y + 50., w, h - 50.), dt);
+            let clicked = self.bars(p, &runs, (x, y + 50., w, h - 50.), dt, None);
             self.scores.list.runs = runs;
             if let Some(line) = clicked {
                 self.open_run(&line)
@@ -224,7 +240,15 @@ impl Core {
         self.scores.sheet = Some(Sheet { of: now, run })
     }
 
-    fn bars(&mut self, p: &mut Pen, runs: &[usize], (x, y, w, h): (f32, f32, f32, f32), dt: f32) -> Option<Line> {
+    /// A bar for each of these runs. With `worth` they are from every song, and it says what each is worth.
+    pub(super) fn bars(
+        &mut self,
+        p: &mut Pen,
+        runs: &[usize],
+        (x, y, w, h): (f32, f32, f32, f32),
+        dt: f32,
+        worth: Option<&HashMap<String, f32>>,
+    ) -> Option<Line> {
         if runs.is_empty() {
             p.text("No runs yet.", x, y + 22., 16., false, grey(214), Align::Left);
             return None;
@@ -240,7 +264,7 @@ impl Core {
             s.scroll = s.scroll_to
         }
         s.scroll = s.scroll.clamp(0., end);
-        let (scroll, every) = (s.scroll, s.every);
+        let (scroll, every) = (s.scroll, s.every || worth.is_some());
         let osu = self.cfg().osu_acc;
         let past = self.store.as_mut().unwrap().past();
         // the scroll bar sits beside the bars
@@ -259,7 +283,7 @@ impl Core {
                 clicked = Some(line.clone())
             }
             let hot = b > a && self.ui.over(x, a, wide, b - a);
-            let worth = self.player.runs.get(&line.file).copied();
+            let worth = worth.unwrap_or(&self.player.runs).get(&line.file).copied();
             run_bar(p, line, worth, (x, top, wide, ROW - 6.), hot, every, osu)
         }
         p.unclip();
@@ -270,7 +294,7 @@ impl Core {
         clicked
     }
 
-    fn open_run(&mut self, line: &Line) {
+    pub(super) fn open_run(&mut self, line: &Line) {
         let Some(run) = self.st().past_run(line) else {
             self.toast = Some(("The details of that run are gone.".into(), Instant::now()));
             return;
